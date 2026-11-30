@@ -158,6 +158,12 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
         <button type="button" class="chip" data-kind="stocks" aria-pressed="false">Stocks</button>
         <button type="button" class="chip" data-kind="etfs" aria-pressed="false">ETFs</button>
       </div>
+      <span class="sep" id="sep-horizons" aria-hidden="true"></span>
+      <div class="chips" id="horizons" role="group" aria-label="Expiry horizon">
+        <button type="button" class="chip" data-h="both" aria-pressed="true">All expiries</button>
+        <button type="button" class="chip" data-h="0dte" aria-pressed="false">0DTE</button>
+        <button type="button" class="chip" data-h="swing" aria-pressed="false">Swing</button>
+      </div>
       <span class="sep" id="sep-layouts" aria-hidden="true"></span>
       <div class="chips" id="layouts" role="group" aria-label="Layout">
         <button type="button" class="chip" data-l="list" aria-pressed="false">Complete list</button>
@@ -192,14 +198,18 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
 let rows=[],flagged=[],sk="conf",asc=false,view="live",savedSort=null;
 const LAYOUT_KEY="xtracker-v2-layout";
 const KIND_KEY="xtracker-v2-kind";
+const HORIZON_KEY="xtracker-v2-horizon";
 const ETF_TICKERS=new Set(["SPY","QQQ","IWM","SPX","SPXW","XSP","NDX","RUT","VIX","DIA","TQQQ","SQQQ","UVXY","VXX"]);
 let layout=(()=>{try{const v=localStorage.getItem(LAYOUT_KEY);return v==="list"||v==="group"?v:"group"}catch(e){return"group"}})();
 let kind=(()=>{try{const v=localStorage.getItem(KIND_KEY);return v==="stocks"||v==="etfs"||v==="both"?v:"both"}catch(e){return"both"}})();
+let horizon=(()=>{try{const v=localStorage.getItem(HORIZON_KEY);return v==="0dte"||v==="swing"||v==="both"?v:"both"}catch(e){return"both"}})();
 const f=x=>x==null?"-":x;
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function isEtf(t){return ETF_TICKERS.has(String(t||"").toUpperCase())}
 function visibleRows(){
   let list=view==="top"?rows.filter(o=>o.band==="green"):rows;
+  if(horizon==="0dte") list=list.filter(o=>o.bucket!=="swing");
+  else if(horizon==="swing") list=list.filter(o=>o.bucket==="swing");
   if(kind==="stocks") list=list.filter(o=>!isEtf(o.ticker));
   else if(kind==="etfs") list=list.filter(o=>isEtf(o.ticker));
   return list;
@@ -212,13 +222,20 @@ function setView(v,redraw){
   const live=document.getElementById("live-panel"), fl=document.getElementById("flag-panel");
   const showLive=v==="live"||v==="all"||v==="top", showFl=v==="flagged"||v==="all";
   live.hidden=!showLive; fl.hidden=!showFl;
-  document.getElementById("title").textContent=v==="flagged"?"Flagged":v==="all"?"Watchlist":v==="top"?"Top traders":"Live contracts";
+  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts"};
+  document.getElementById("title").textContent=titles[v]||"Live contracts";
   syncLayoutChips();
   if(redraw!==false) draw();
 }
 function setKind(k){
   kind=(k==="stocks"||k==="etfs")?k:"both";
   try{localStorage.setItem(KIND_KEY,kind)}catch(e){}
+  syncLayoutChips();
+  draw();
+}
+function setHorizon(h){
+  horizon=(h==="0dte"||h==="swing")?h:"both";
+  try{localStorage.setItem(HORIZON_KEY,horizon)}catch(e){}
   syncLayoutChips();
   draw();
 }
@@ -232,10 +249,13 @@ function syncLayoutChips(){
   const show=view==="live"||view==="all"||view==="top";
   document.getElementById("layouts").hidden=!show;
   document.getElementById("kinds").hidden=!show;
+  document.getElementById("horizons").hidden=!show;
   document.getElementById("sep-layouts").hidden=!show;
   document.getElementById("sep-kinds").hidden=!show;
+  document.getElementById("sep-horizons").hidden=!show;
   document.querySelectorAll("#layouts .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.l===layout)));
   document.querySelectorAll("#kinds .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.kind===kind)));
+  document.querySelectorAll("#horizons .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.h===horizon)));
 }
 function tgBadge(band,grade){
   if(!band)return"";
@@ -302,20 +322,43 @@ function renderBucket(parts,label,list,showHeader){
     for(const o of g.items)parts.push(rowHtml(o));
   }
 }
+function renderHorizon(parts,horizonLabel,list,showHorizon,showKindSplit){
+  if(!list.length)return;
+  if(showHorizon)parts.push(`<tr class="sec"><td colspan="16">${esc(horizonLabel)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
+  const etfs=list.filter(o=>isEtf(o.ticker));
+  const stocks=list.filter(o=>!isEtf(o.ticker));
+  if(kind==="etfs")renderBucket(parts,"ETFs / indexes",etfs,false);
+  else if(kind==="stocks")renderBucket(parts,"Stocks",stocks,false);
+  else{
+    // Nested under 0DTE / Swing: always label kind when Both + both horizons present.
+    renderBucket(parts,"ETFs / indexes",etfs,showKindSplit);
+    renderBucket(parts,"Stocks",stocks,showKindSplit);
+  }
+}
 function draw(){
 const shown=visibleRows();
 const empty=document.getElementById("empty");
 empty.hidden=shown.length>0;
-empty.textContent=view==="top"?(kind==="etfs"?"No green-list ETF posts yet.":kind==="stocks"?"No green-list stock posts yet.":"No posts yet from the green list.")
-  :(kind==="etfs"?"No ETF / index contracts yet.":kind==="stocks"?"No stock contracts yet.":"No live contracts with a real strike and call/put.");
+const emptyMsg=()=>{
+  if(view==="top"){
+    if(horizon==="swing")return kind==="etfs"?"No green-list swing ETF posts yet.":kind==="stocks"?"No green-list swing stock posts yet.":"No green-list swing posts yet.";
+    if(horizon==="0dte")return kind==="etfs"?"No green-list 0DTE ETF posts yet.":kind==="stocks"?"No green-list 0DTE stock posts yet.":"No green-list 0DTE posts yet.";
+    return kind==="etfs"?"No green-list ETF posts yet.":kind==="stocks"?"No green-list stock posts yet.":"No posts yet from the green list.";
+  }
+  if(horizon==="swing")return kind==="etfs"?"No swing ETF / index contracts yet.":kind==="stocks"?"No swing stock contracts yet.":"No swing contracts yet.";
+  if(horizon==="0dte")return kind==="etfs"?"No 0DTE ETF / index contracts yet.":kind==="stocks"?"No 0DTE stock contracts yet.":"No 0DTE contracts yet.";
+  return kind==="etfs"?"No ETF / index contracts yet.":kind==="stocks"?"No stock contracts yet.":"No live contracts with a real strike and call/put.";
+};
+empty.textContent=emptyMsg();
 document.querySelectorAll("th[data-k]").forEach(th=>th.classList.toggle("sort-on",th.dataset.k===sk));
 const parts=[];
-const showSplit=kind==="both";
-const etfs=shown.filter(o=>isEtf(o.ticker));
-const stocks=shown.filter(o=>!isEtf(o.ticker));
-if(kind==="etfs")renderBucket(parts,"ETFs / indexes",etfs,false);
-else if(kind==="stocks")renderBucket(parts,"Stocks",stocks,false);
-else{renderBucket(parts,"ETFs / indexes",etfs,showSplit);renderBucket(parts,"Stocks",stocks,showSplit)}
+const zerodte=shown.filter(o=>o.bucket!=="swing");
+const swings=shown.filter(o=>o.bucket==="swing");
+const hasBothHorizons=horizon==="both"&&zerodte.length>0&&swings.length>0;
+const showKindSplit=kind==="both";
+const showSwingBanner=horizon==="swing"||hasBothHorizons||(horizon==="both"&&swings.length>0);
+renderHorizon(parts,"0DTE",zerodte,hasBothHorizons,showKindSplit);
+renderHorizon(parts,"Swing",swings,showSwingBanner&&horizon!=="0dte",showKindSplit);
 document.getElementById("tb").innerHTML=parts.join("")}
 function drawFlagged(items){
 const bandRank={green:0,orange:1,yellow:2};
@@ -337,6 +380,7 @@ document.getElementById("fb").innerHTML=list.map(o=>{
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;asc=(sk==k)?!asc:false;sk=k;draw()});
 document.querySelectorAll("#filters .chip").forEach(ch=>ch.onclick=()=>setView(ch.dataset.f));
 document.querySelectorAll("#kinds .chip").forEach(ch=>ch.onclick=()=>setKind(ch.dataset.kind));
+document.querySelectorAll("#horizons .chip").forEach(ch=>ch.onclick=()=>setHorizon(ch.dataset.h));
 document.querySelectorAll("#layouts .chip").forEach(ch=>ch.onclick=()=>setLayout(ch.dataset.l));
 async function load(){try{const j=await (await fetch("/api/table",{cache:"no-store"})).json();rows=j.rows||[];flagged=j.flagged||[];
 document.getElementById("asof").textContent="as of "+(j.asof||"—")+" ET";const s=j.summary||{};
@@ -344,6 +388,8 @@ document.getElementById("sum").innerHTML=`
 <div class="kpi"><span class="k">Posts</span><span class="v">${s.posts||0}</span></div>
 <div class="kpi"><span class="k">Live calls</span><span class="v">${s.calls||0}</span></div>
 <div class="kpi"><span class="k">Contracts</span><span class="v">${s.contracts||0}</span></div>
+<div class="kpi"><span class="k">0DTE</span><span class="v">${s.zerodte||0}</span></div>
+<div class="kpi"><span class="k">Swing</span><span class="v">${s.swing||0}</span></div>
 <div class="kpi"><span class="k">Calls</span><span class="v up">${s.call_contracts||0}</span></div>
 <div class="kpi"><span class="k">Puts</span><span class="v down">${s.put_contracts||0}</span></div>
 <div class="kpi"><span class="k">Conf ≥75</span><span class="v hi">${s.high||0}</span></div>

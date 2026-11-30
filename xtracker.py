@@ -42,9 +42,20 @@ def _strip_at(handle: str) -> str:
     return (handle or "").lstrip("@").strip()
 
 
+def _callout_minute(c: OptionCall) -> str:
+    """Bucket posts by posted minute ET — same minute can merge; different minutes stay separate rows."""
+    if not c.posted_at:
+        return ""
+    return c.posted_at.astimezone(ET).strftime("%Y-%m-%d %H:%M")
+
+
 def _row_key(c: OptionCall) -> tuple:
-    """One live table row per contract. Multiple posts (same or different people) stay on that row."""
-    return c.key
+    """One row per ticker/strike/side/expiry/callout-minute.
+
+    Same strike at different times stays unique. Only posts that share the same
+    callout minute (and contract) are combined onto one row.
+    """
+    return (*c.key, _callout_minute(c))
 
 
 def _status_id_from_url(url: str) -> str:
@@ -135,6 +146,23 @@ def _expiry_display(c: OptionCall) -> str:
             return f"0DTE {day}"
         return f"0DTE? {day}"
     return label or (c.expiry.strftime("%m/%d") if c.expiry else "-")
+
+
+def _was_swing(c: OptionCall) -> bool:
+    """True when the contract expires after the day it was posted (not same-day / 0DTE)."""
+    return bool(c.expiry and c.posted_at and c.expiry > c.posted_at.date())
+
+
+def _swing_still_open(c: OptionCall, today: date) -> bool:
+    """Carry a swing until its expiry calendar day (inclusive)."""
+    return _was_swing(c) and c.expiry is not None and c.expiry >= today
+
+
+def _bucket_for(c: OptionCall, today: date) -> str:
+    """UI section: dated future expiry → swing; same-day / assumed → 0dte."""
+    if c.expiry and c.expiry > today:
+        return "swing"
+    return "0dte"
 
 
 def _call_from_csv(row: dict) -> OptionCall | None:
@@ -276,13 +304,25 @@ class Tracker:
         self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0}
         day = (log_day or datetime.now(ET).date()).isoformat()
         LOG_DIR.mkdir(exist_ok=True)
+        self.log_day = date.fromisoformat(day)
         self.calls_csv = LOG_DIR / f"calls_{day}.csv"
         self.scores_csv = LOG_DIR / f"scores_{day}.csv"
         self.flagged_csv = LOG_DIR / f"flagged_{day}.csv"
+        # Durable multi-day contracts — survive overnight until expiry (not cleared by --fresh).
+        self.open_swings_csv = LOG_DIR / "open_swings.csv"
+        self.open_swings_peaks_csv = LOG_DIR / "open_swings_peaks.csv"
         self.load_note = ""
         self._lock = threading.Lock()
         if fresh:
             self.reset(clear_logs=True)
+            # Still restore open swings after a fresh day so multi-day rows carry forward.
+            try:
+                n_sw = self._load_open_swings()
+                self._load_swing_peaks()
+                if n_sw:
+                    self.load_note = f"fresh day + {n_sw} open swing calls from {self.open_swings_csv.name}"
+            except OSError as e:
+                self.load_note = f"could not read open swings: {e}"
         else:
             self._load_logs()
 
@@ -311,13 +351,23 @@ class Tracker:
         """Rebuild today's table from the CSV logs so a restart is not a fresh sync."""
         try:
             n_calls = self._load_calls()
+            n_swings = self._load_open_swings()
             n_flags = self._load_flagged()
             self._load_peaks()
+            self._load_swing_peaks()
+            self._persist_open_swings()  # drop expired from the durable file
         except OSError as e:
             self.load_note = f"could not read logs: {e}"
             return
-        if n_calls or n_flags:
-            self.load_note = f"loaded {n_calls} calls, {n_flags} flagged from {self.calls_csv.name}"
+        bits = []
+        if n_calls:
+            bits.append(f"{n_calls} calls from {self.calls_csv.name}")
+        if n_swings:
+            bits.append(f"{n_swings} open swings")
+        if n_flags:
+            bits.append(f"{n_flags} flagged")
+        if bits:
+            self.load_note = "loaded " + ", ".join(bits)
 
     def _remember_loaded_post(self, post_id: str):
         if not post_id or post_id in self._seen_post_ids:
@@ -325,14 +375,15 @@ class Tracker:
         self._seen_post_ids.add(post_id)
         self.stats["posts"] += 1
 
-    def _load_calls(self) -> int:
-        if not self.calls_csv.exists():
+    def _ingest_call_rows(self, path: Path, *, swings_only: bool, today: date) -> int:
+        """Load OptionCall rows from a calls-shaped CSV into self.groups."""
+        if not path.exists():
             return 0
         n = 0
-        seen = set()
-        with self.calls_csv.open(newline="", encoding="utf-8") as f:
+        seen = {(c.post_id, c.key, c.handle, c.entry)
+                for calls in self.groups.values() for c in calls}
+        with path.open(newline="", encoding="utf-8") as f:
             for row in csv.DictReader(f):
-                # Re-parse from stored text so parser fixes (ticker/entry) apply on restart
                 text = (row.get("text") or "").strip()
                 posted = _posted_et(row.get("posted_et") or "")
                 handle = (row.get("handle") or "").strip().lstrip("@")
@@ -348,9 +399,11 @@ class Tracker:
                     if c is None:
                         continue
                     if _is_prior_gain(c.text or ""):
-                        continue  # day-performance / recap — omit from live
+                        continue
                     loaded = [c]
                 for c in loaded:
+                    if swings_only and not _swing_still_open(c, today):
+                        continue
                     sig = (c.post_id, c.key, c.handle, c.entry)
                     if sig in seen:
                         continue
@@ -360,6 +413,116 @@ class Tracker:
                     self._remember_loaded_post(c.post_id)
                     n += 1
         return n
+
+    def _load_calls(self) -> int:
+        return self._ingest_call_rows(self.calls_csv, swings_only=False, today=self.log_day)
+
+    def _load_open_swings(self) -> int:
+        return self._ingest_call_rows(self.open_swings_csv, swings_only=True, today=self.log_day)
+
+    def _call_csv_row(self, c: OptionCall) -> list:
+        return [c.posted_at.strftime("%Y-%m-%d %H:%M:%S"), c.handle, c.ticker, c.opt_type, c.strike,
+                c.expiry or "", c.expiry_label, "" if c.entry is None else c.entry, ";".join(c.flags),
+                c.url, c.text.replace("\n", " ")]
+
+    def _persist_open_swings(self):
+        """Rewrite durable swing store: keep contracts until expiry day, drop afterward."""
+        today = self.log_day
+        header = ["posted_et", "handle", "ticker", "type", "strike", "expiry", "expiry_label", "entry",
+                  "flags", "url", "text"]
+        peak_header = ["ticker", "type", "strike", "expiry", "callout_et", "opt_peak", "opt_mark"]
+        rows: list[list] = []
+        peaks: list[list] = []
+        with self._lock:
+            items = list(self.groups.items())
+            peaks_map = dict(self._peaks)
+            marks_map = dict(self._marks)
+        for key, calls in items:
+            keep = [c for c in calls if _swing_still_open(c, today)]
+            if not keep:
+                continue
+            for c in keep:
+                rows.append(self._call_csv_row(c))
+            peak = peaks_map.get(key)
+            mark = marks_map.get(key)
+            first = min(keep, key=lambda c: c.posted_at or datetime.max.replace(tzinfo=ET))
+            peaks.append([first.ticker, first.opt_type, first.strike,
+                          first.expiry.isoformat() if first.expiry else "",
+                          _callout_minute(first),
+                          "" if peak is None else peak,
+                          "" if mark is None else mark])
+        with self.open_swings_csv.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            w.writerows(rows)
+        with self.open_swings_peaks_csv.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(peak_header)
+            w.writerows(peaks)
+
+    def _match_group_key(self, ticker: str, strike: float, typ: str, callout: str = "",
+                         exp: str = "") -> tuple | None:
+        """Find the in-memory group key for a logged peak (prefer callout minute)."""
+        for k in self.groups:
+            if k[0] != ticker or k[1] != strike or k[2] != typ:
+                continue
+            if callout and len(k) > 4 and k[4] == callout:
+                return k
+            if not callout and exp and k[3] == exp:
+                return k
+        if callout:
+            for k in self.groups:
+                if k[0] == ticker and k[1] == strike and k[2] == typ and len(k) > 4 and k[4] == callout:
+                    return k
+        for k in self.groups:
+            if k[0] == ticker and k[1] == strike and k[2] == typ:
+                return k
+        return None
+
+    def _load_swing_peaks(self):
+        """Restore high-water marks for carried swing contracts."""
+        if not self.open_swings_peaks_csv.exists():
+            return
+        with self.open_swings_peaks_csv.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                raw = (row.get("opt_peak") or "").strip()
+                if not raw:
+                    continue
+                try:
+                    peak = float(raw)
+                except ValueError:
+                    continue
+                ticker = (row.get("ticker") or "").upper()
+                typ = (row.get("type") or "").upper()[:1]
+                try:
+                    strike = float(row.get("strike") or "")
+                except ValueError:
+                    continue
+                callout = (row.get("callout_et") or "").strip()
+                exp = (row.get("expiry") or "").strip()
+                key = self._match_group_key(ticker, strike, typ, callout, exp)
+                if key is None:
+                    continue
+                prev = self._peaks.get(key)
+                if prev is None or peak > prev:
+                    self._peaks[key] = peak
+                mark_raw = (row.get("opt_mark") or "").strip()
+                if mark_raw:
+                    try:
+                        self._marks[key] = float(mark_raw)
+                    except ValueError:
+                        pass
+
+    def _prune_expired_swings(self, today: date):
+        """Drop carried contracts whose expiry day has passed."""
+        with self._lock:
+            drop = [key for key, calls in self.groups.items()
+                    if calls and _was_swing(calls[0]) and calls[0].expiry and calls[0].expiry < today]
+            for key in drop:
+                del self.groups[key]
+                self._quotes.pop(key, None)
+                self._peaks.pop(key, None)
+                self._marks.pop(key, None)
 
     def _load_flagged(self) -> int:
         if not self.flagged_csv.exists():
@@ -447,12 +610,13 @@ class Tracker:
             w.writerow(row)
 
     def _log_call(self, c: OptionCall):
-        self._append_csv(self.calls_csv,
-                         ["posted_et", "handle", "ticker", "type", "strike", "expiry", "expiry_label", "entry",
-                          "flags", "url", "text"],
-                         [c.posted_at.strftime("%Y-%m-%d %H:%M:%S"), c.handle, c.ticker, c.opt_type, c.strike,
-                          c.expiry or "", c.expiry_label, "" if c.entry is None else c.entry, ";".join(c.flags),
-                          c.url, c.text.replace("\n", " ")])
+        row = self._call_csv_row(c)
+        header = ["posted_et", "handle", "ticker", "type", "strike", "expiry", "expiry_label", "entry",
+                  "flags", "url", "text"]
+        self._append_csv(self.calls_csv, header, row)
+        # Append to durable swing store (full rewrite+prune happens on research).
+        if _swing_still_open(c, self.log_day):
+            self._append_csv(self.open_swings_csv, header, row)
 
     def _log_flag(self, note):
         posted = note.posted_at.strftime("%Y-%m-%d %H:%M:%S") if note.posted_at else ""
@@ -513,11 +677,12 @@ class Tracker:
             sc.total = 0
         mark = peak = None
         move = None
+        rkey = _row_key(first)
         if with_quotes:
-            mark, peak, move = self._note_mark(first.key, q, entry)
-        elif first.key in self._peaks:
-            peak = self._peaks[first.key]
-            mark = self._marks.get(first.key)
+            mark, peak, move = self._note_mark(rkey, q, entry)
+        elif rkey in self._peaks:
+            peak = self._peaks[rkey]
+            mark = self._marks.get(rkey)
         row = dict(first=first, calls=calls, handles=handles, entry=entry, u=u, q=q, score=sc,
                    flags=flags, posters=posters, mark=mark, peak=peak, move=move)
         return row, sig
@@ -549,15 +714,11 @@ class Tracker:
                     strike = float(row.get("strike") or "")
                 except ValueError:
                     continue
-                exp_label = row.get("expiry") or ""
-                # Match live group keys: prefer ISO expiry from calls group if present.
-                key = None
-                for k in self.groups:
-                    if k[0] == ticker and k[1] == strike and k[2] == typ:
-                        key = k
-                        break
+                callout = (row.get("callout_et") or "").strip()
+                exp_label = (row.get("expiry") or "").strip()
+                key = self._match_group_key(ticker, strike, typ, callout, exp_label)
                 if key is None:
-                    key = (ticker, strike, typ, exp_label)
+                    key = (ticker, strike, typ, exp_label, callout)
                 prev = self._peaks.get(key)
                 if prev is None or peak > prev:
                     self._peaks[key] = peak
@@ -577,6 +738,7 @@ class Tracker:
         """Score one row per contract. A quote younger than quote_ttl is reused."""
         self.quotes_fetched = 0
         self.quotes_cached = 0
+        self._prune_expired_swings(asof.date())
         with self._lock:
             items = list(self.groups.items())
         by_key: dict = {}
@@ -633,16 +795,19 @@ class Tracker:
                 del self._quotes[key]
         if with_quotes:
             self._write_scores(asof)
+            self._persist_open_swings()
         return self.rows
 
     def _write_scores(self, asof):
         with self.scores_csv.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["asof_et", "ticker", "type", "strike", "expiry", "entry", "opt_last", "opt_mid", "opt_peak",
-                        "underlying", "dist_pct", "posters", "confidence", "reasons", "flags", "handles", "first_url"])
+            w.writerow(["asof_et", "ticker", "type", "strike", "expiry", "callout_et", "entry", "opt_last", "opt_mid",
+                        "opt_peak", "underlying", "dist_pct", "posters", "confidence", "reasons", "flags", "handles",
+                        "first_url"])
             for r in self.rows:
                 c, u, q = r["first"], r["u"], r["q"]
-                w.writerow([asof.strftime("%Y-%m-%d %H:%M"), c.ticker, c.opt_type, c.strike, c.expiry_label, r["entry"],
+                w.writerow([asof.strftime("%Y-%m-%d %H:%M"), c.ticker, c.opt_type, c.strike, c.expiry_label,
+                            _callout_minute(c), r["entry"],
                             q.last if q else "", q.mid if q else "",
                             "" if r.get("peak") is None else r["peak"],
                             f"{u.price:.2f}" if u else "",
@@ -748,7 +913,7 @@ def _avatar_by_handle(users: dict) -> dict[str, str]:
     return out
 
 
-def row_view(r, avatars: dict[str, str] | None = None):
+def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None):
     c, u, q, sc = r["first"], r["u"], r["q"], r["score"]
     grade, band, marks = _grade_marks(r["handles"])
     latest_by: dict[str, OptionCall] = {}
@@ -774,6 +939,7 @@ def row_view(r, avatars: dict[str, str] | None = None):
     peak_pct = None
     if peak is not None and r["entry"]:
         peak_pct = round((peak - r["entry"]) / r["entry"] * 100, 1)
+    day = today or datetime.now(ET).date()
     return dict(time=latest.posted_at.strftime("%H:%M") if latest.posted_at else "",
                 ticker=c.ticker, type=c.opt_type, strike=c.strike,
                 expiry=_expiry_display(c), entry=r["entry"], opt="-" if not q else f"{fmt(q.last)}/{fmt(q.mid)}",
@@ -783,7 +949,9 @@ def row_view(r, avatars: dict[str, str] | None = None):
                 dist=round((c.strike - u.price) / u.price * 100, 2) if u else None,
                 posters=r.get("posters", len(r["handles"])), conf=sc.total, handles=r["handles"], marks=marks,
                 grade=grade, band=band, why=", ".join(sc.reasons),
-                flags=r["flags"], url=latest.url or c.url)
+                flags=r["flags"], url=latest.url or c.url,
+                bucket=_bucket_for(c, day),
+                expiry_iso=c.expiry.isoformat() if c.expiry else "")
 
 
 def flag_view(n, avatars: dict[str, str] | None = None):
@@ -797,15 +965,17 @@ def flag_view(n, avatars: dict[str, str] | None = None):
 
 def web_payload(tr, asof, status=""):
     avatars = _avatar_by_handle(getattr(tr, "users", {}) or {})
-    rows = [row_view(r, avatars) for r in tr.rows]
-    # Group-friendly order: ticker A–Z, then best conf within ticker.
-    rows.sort(key=lambda r: (r["ticker"] or "", -(r["conf"] or 0)))
+    today = asof.date()
+    rows = [row_view(r, avatars, today) for r in tr.rows]
+    # 0DTE first, then swings; within each, ticker A–Z then best conf.
+    rows.sort(key=lambda r: (0 if r.get("bucket") == "0dte" else 1, r["ticker"] or "", -(r["conf"] or 0)))
     flagged = [flag_view(n, avatars) for n in tr.flagged]
+    n_swing = sum(1 for r in rows if r.get("bucket") == "swing")
     summ = dict(posts=tr.stats["posts"], calls=tr.stats["calls"], contracts=len(rows),
                 call_contracts=sum(r["type"] == "C" for r in rows), put_contracts=sum(r["type"] == "P" for r in rows),
                 high=sum(r["conf"] >= 75 for r in rows), medium=sum(50 <= r["conf"] < 75 for r in rows),
                 low=sum(r["conf"] < 50 for r in rows), multi=sum(r["posters"] >= 2 for r in rows),
-                flagged=len(flagged))
+                flagged=len(flagged), swing=n_swing, zerodte=len(rows) - n_swing)
     return dict(asof=f"{asof:%a %b %d %H:%M}", status=status, summary=summ, rows=rows, flagged=flagged)
 
 
