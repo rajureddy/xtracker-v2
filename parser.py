@@ -24,7 +24,9 @@ KNOWN_BARE = DAILY_EXPIRY | {"TSLA", "NVDA", "AAPL", "AMZN", "META", "MSFT", "GO
 NOT_TICKERS = {"ITM", "OTM", "ATM", "DTE", "EXP", "AM", "PM", "ET", "EST", "EDT", "OI", "IV", "NEW", "AVG",
                "LOTTO", "CALL", "CALLS", "PUT", "PUTS", "THE", "AND", "FOR", "ALERT", "ENTRY", "EXIT", "GM",
                "HOD", "LOD", "NHOD", "USD", "CPI", "FOMC", "SL", "TP", "PT", "I", "A", "DAY", "TRADE",
-               "INCASE", "WANTS", "WAKEUP", "SIZE", "LIGHT", "HEAVY", "RISKY"}
+               "INCASE", "WANTS", "WAKEUP", "SIZE", "LIGHT", "HEAVY", "RISKY", "ADD", "ADDED", "ADDING",
+               "BUY", "BOUGHT", "LONG", "SHORT", "TOOK", "ROLL", "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+               "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC"}
 MONTHS = {m: i for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
 WEEKDAYS = {d: i for i, d in enumerate(["MON", "TUE", "WED", "THU", "FRI"])}
 
@@ -34,7 +36,7 @@ RE_STRIKE_TYPE = re.compile(rf"(?<![\w/.:%])\$?({NUM})\s?(calls?|puts?|c|p)\b", 
 # type letter glued before strike: C7720 | P450
 RE_TYPE_STRIKE = re.compile(rf"(?<![\w$])([cp])({NUM})\b", re.I)
 # type word then strike: CALL 695 | puts 450
-RE_WORD_STRIKE = re.compile(rf"\b(calls?|puts?)\s+\$?({NUM})\b(?!\s*%)", re.I)
+RE_WORD_STRIKE = re.compile(rf"\b(calls?|puts?)\s+\$?({NUM})\b(?![\d.]|\s*%|\s?[KMB]\b)", re.I)
 # dated bare strike (no C/P): 20 NOV 26 $50   |  09 NOV 26 $716
 RE_DATED_BARE = re.compile(
     rf"\b(\d{{1,2}})\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s+(\d{{2,4}})\s+\$?({NUM})\b"
@@ -43,15 +45,22 @@ RE_DATED_BARE = re.compile(
 )
 RE_DOLLAR_TICKER = re.compile(r"\$([A-Za-z]{1,5})\b(?![\d.])")
 RE_BARE_TICKER = re.compile(r"\b([A-Z]{2,5})\b")
+# Where a ticker is written: "$SMCI", or a known bare symbol like "SPY" / "NVDA".
+RE_TICKER_MARK = re.compile(r"\$[A-Za-z]{1,5}\b(?![\d.])|\b(?:" + "|".join(sorted(KNOWN_BARE, key=len, reverse=True)) + r")\b")
 RE_URL = re.compile(r"https?://\S+")
 
 # "closed at 84.99" is a stock close, not an exit. "entry and exit" is not a recap either.
 RE_RECAP = re.compile(
     r"(→|->|➡|\bgainer\b|\bprofit\b|\bexited\b|\bexit alert\b|\bsold\b|\btrim(med|ming)?\b|"
     r"\bclos(?:ed|ing)\s+out\b|\bclosed\s+(?:out|the|my|this|half|position)\b|"
-    r"\+\s?\d[\d,]*%|\d[\d,]*%\+|\bfrom\s+\$?\.?\d|\bout on\b|\bhigh of\b|\blocked in\b)",
+    r"\+\s?\d[\d,]*%|\d[\d,]*%\+|\bfrom\s+\$?\.?\d|\bout on\b|\bhigh of\b|\blocked in\b|"
+    # "+$3,350 across 25 contracts" | "The $SPY 741c went green" | "$277 Calls were 0.11" | "currently 3.05"
+    # (not "+ $1.8B NAVY CONTRACT": a size, not a P/L)
+    r"\+\$\d[\d,]*(?:\.\d{1,2})?(?![\d.,]|\s?[KMB]\b)|\bwent\s+(?:green|red)\b|\b(?:calls?|puts?)\s+were\s+(?:at\s+)?\$?\.?\d|\bcurrently\s+(?:at\s+)?\$?\.?\d)",
     re.I,
 )
+# P/L brags: "$94 into $380 $QQQ 669P" | "$260 $QQQ wow"
+RE_PNL_BRAG = re.compile(r"\$\d[\d,.]*k?\s+into\s+\$\d|^\s*\$\d[\d,.]*k?\s+\$[A-Za-z]{1,5}\b", re.I)
 RE_PRIOR_GAIN = re.compile(r"(\brecaps?\b|\bgains?\b|\bin the past\b|\bpast\s+(week|day|month)\b|\bhighlight trades\b)", re.I)
 RE_CALL_FOR_PCT = re.compile(r"\b(calls?|puts?)\s+for\s+\d[\d,]*(?:\.\d+)?\s*%", re.I)
 RE_COMMA_PCT = re.compile(r"\d{1,3},\d{3}\s*%")
@@ -66,6 +75,12 @@ RE_DAY_PERF = re.compile(
 )
 RE_PCT_RESULT_LINE = re.compile(
     r"(?:\$)?[A-Za-z]{1,5}\s+\d+(?:\.\d+)?\s*[cCpP]\s+\d[\d,]*(?:\.\d+)?\s*%",
+)
+# Phrasing that always means someone else's trade, even when a number looks like a fill
+RE_FLOW_STRONG = re.compile(
+    r"\bsome(?:one|body)\s+(?:just\s+|keeps\s+)?(?:bought|buying|loaded|loading|swept|sweeping|sold|bet|added|paid|dropped)\b|"
+    r"\b\d[\d,]*\s+contracts\s+of\b|\bmost unusual\b|\bunusual trades\b|\btoday'?s flow\b|\borders in under\b",
+    re.I,
 )
 RE_FLOW = re.compile(r"(at the ask|at the bid|\bsweep\b|\bblock\b|\bprint\b|OI confirmed|\bwhale\b|\$\d+(\.\d+)?M\b|unusual)", re.I)
 
@@ -128,7 +143,8 @@ def _find_ticker(text: str, pos: int) -> Optional[str]:
     # Immediate bare ticker right before the strike (within ~24 chars)
     near = text[max(0, pos - 24):pos]
     m = re.search(r"\b([A-Za-z]{1,5})\s*$", near)
-    if m and m.group(1).upper() not in NOT_TICKERS:
+    # Must look like a symbol (uppercase, or a known one like "Spy"): not "added 743C" or "02 Dec 743C"
+    if m and m.group(1).upper() not in NOT_TICKERS and (m.group(1).isupper() or m.group(1).upper() in KNOWN_BARE):
         return _norm_ticker(m.group(1))
     bare = [(m.start(), m.group(1)) for m in RE_BARE_TICKER.finditer(text.upper())
             if m.group(1) in KNOWN_BARE]
@@ -183,9 +199,11 @@ def _parse_expiry(text: str, ticker: str, today: date):
         except ValueError:
             pass
     # Month + year only (e.g. "March 2027 1130 put") → standard monthly expiry (3rd Friday)
-    m = re.search(r"\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s+(\d{4})\b", t)
+    # Also "Jan '27"
+    m = re.search(r"\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s+(\d{4}\b|['’]\d{2}\b)", t)
     if m:
-        mo, y = MONTHS[m.group(1)[:3]], int(m.group(2))
+        yr = m.group(2).lstrip("'’")
+        mo, y = MONTHS[m.group(1)[:3]], int(yr) + (2000 if len(yr) == 2 else 0)
         d = date(y, mo, 15)
         d = d + timedelta(days=(4 - d.weekday()) % 7)  # first Friday on/after the 15th ≈ 3rd Friday
         if d.day > 21:
@@ -197,6 +215,15 @@ def _parse_expiry(text: str, ticker: str, today: date):
         wd = WEEKDAYS[m.group(2)]
         d = _next_weekday(today, wd) if (wd != today.weekday() or "NEXT" in t) else today
         return d, ("0DTE" if d == today else d.strftime("%a %m/%d"))
+    # "$mu 740c 4th 15.80" — bare ordinal day: the next date with that day, if within ~10 days
+    m = re.search(r"(?<![\d/])\b(\d{1,2})(?:ST|ND|RD|TH)\b"
+                  r"(?!\s+(?:OF\s+)?(?:TIME|ENTRY|ENTRIES|TRY|ALERT|ADD|PLAY|TRADE|ROUND)\b)", t)
+    if m:
+        dy = int(m.group(1))
+        for k in range(11):
+            d = today + timedelta(days=k)
+            if d.day == dy:
+                return d, ("0DTE" if d == today else d.strftime("%m/%d" if d.year == today.year else "%m/%d/%y"))
     if re.search(r"\bWEEKL(Y|IES)\b|\bTHIS WEEK\b", t):
         d = today + timedelta(days=(4 - today.weekday()) % 7)
         return d, "weekly " + d.strftime("%m/%d")
@@ -204,8 +231,10 @@ def _parse_expiry(text: str, ticker: str, today: date):
     return today, "0DTE?"
 
 
-RE_ENTRY_EXPLICIT = re.compile(r"(?:@|(?<!stock )(?<!spot )(?<!price )\bat\b|\bentry(?:\s+mid)?\b|\bfill(?:ed)?\b|\bavg\b|\bfor\b|\bpaid\b)\s*:?\s*\$?\s*(\d*\.\d{1,3}|\d{1,4})(\$)?", re.I)
-RE_ENTRY_BARE = re.compile(r"(?<![\w/$%])\$?(\d*\.\d{1,3})\$?(?![\d%/])")
+# Dollar sizes like "$1.29M" / "$940K" / "2.5B" are premium or notional, never a fill.
+NOT_SIZE = r"(?!\d|\.\d|\s?[KMB]\b|\s?[KMB]\+)"
+RE_ENTRY_EXPLICIT = re.compile(r"(?:@|(?<!stock )(?<!spot )(?<!price )\bat\b|\bentry(?:\s+mid)?\b|\bfill(?:ed)?\b|\bavg(?:\s+is)?\b|\bfor\b|\bpaid\b)\s*:?\s*\$?\s*(\d*\.\d{1,3}|\d{1,4})" + NOT_SIZE + r"(\$)?", re.I)
+RE_ENTRY_BARE = re.compile(r"(?<![\w/$%])\$?(\d*\.\d{1,3})" + NOT_SIZE + r"\$?(?![\d%/])", re.I)
 # "from the 12.70 entry" / ".16 entry" — number tagged as entry (may sit after commentary)
 RE_ENTRY_TAGGED = re.compile(
     r"(?:\bfrom\s+(?:the\s+)?|@)?\$?\s*(\d*\.\d{1,3}|\d{1,4})\s+entr(?:y|ies)\b",
@@ -274,6 +303,8 @@ def _conditional_why(clean: str, hits) -> Optional[str]:
 
 def _potential_why(clean: str) -> Optional[str]:
     """A trade idea with a trigger is a plan, not a call someone has entered."""
+    if re.search(r"\b(?:you|we) could buy\b", clean, re.I):
+        return "hypothetical example, not an entered call"
     if not re.search(r"\btrade idea\b", clean, re.I):
         return None
     if re.search(r"(?:@|(?:\bentry(?:\s+mid)?|\bfill(?:ed)?|\bbought|\badding|\badded|\bpaid|\bavg)\b)\s*:?\s*\$?\s*\d", clean, re.I):
@@ -283,7 +314,8 @@ def _potential_why(clean: str) -> Optional[str]:
 
 def _is_prior_gain(clean: str) -> bool:
     """Past results / day performance boards — omit entirely (not live, not flagged)."""
-    if RE_PRIOR_GAIN.search(clean) or RE_CALL_FOR_PCT.search(clean) or RE_COMMA_PCT.search(clean):
+    if (RE_PRIOR_GAIN.search(clean) or RE_CALL_FOR_PCT.search(clean) or RE_COMMA_PCT.search(clean)
+            or RE_PNL_BRAG.search(clean)):
         return True
     if RE_DAY_PERF.search(clean):
         return True
@@ -333,6 +365,8 @@ def analyze_post(text: str, posted_at: datetime, handle: str = "", author_id: st
         return [], []
     clean = RE_URL.sub(" ", raw)
     clean = re.sub(r"[·|]", " ", clean)
+    # X renders "@0.49" as an "@0" mention link, so the scraped text reads "@0 .49"
+    clean = re.sub(r"@\s?(\d{1,4})\s+\.(\d{1,3})\b", r"@\1.\2", clean)
     if _is_prior_gain(clean):
         return [], []
     today = posted_at.date()
@@ -360,7 +394,8 @@ def analyze_post(text: str, posted_at: datetime, handle: str = "", author_id: st
     why_potential = _potential_why(clean)
     if why_potential:
         return [], [_note("potential", why_potential, raw, posted_at, handle, author_id, post_id)]
-    is_flow = bool(RE_FLOW.search(clean))
+    strong_flow = bool(RE_FLOW_STRONG.search(clean))
+    is_flow = strong_flow or bool(RE_FLOW.search(clean))
     out, seen, flagged = [], set(), []
     for i, (s, e, strike_s, typ, kind) in enumerate(hits):
         strike = float(strike_s)
@@ -383,7 +418,16 @@ def analyze_post(text: str, posted_at: datetime, handle: str = "", author_id: st
         if entry is None:  # entry written before contract, e.g. "$INTC 0dte $68 C .84" handled; "@1.2 for 450c"
             pass
         prev_end = hits[i - 1][1] if i > 0 else 0
-        exp, label = _parse_expiry(clean[s:nxt], ticker, today)          # text after the contract
+        # A date written just before the strike ("Dec 2 457.5P") wins; in a list, the text
+        # after a strike usually starts the next contract's date.
+        # A ticker in that window ("11/11 $SMCI 29.5C") means the date belongs to the previous contract.
+        before = clean[max(prev_end, s - 16):s]
+        tick = list(RE_TICKER_MARK.finditer(before))
+        if tick:
+            before = before[tick[-1].start():]
+        exp, label = _parse_expiry(before, ticker, today)
+        if "?" in label or label.startswith("weekly"):
+            exp, label = _parse_expiry(clean[s:nxt], ticker, today)      # text after the contract
         # "weekly" in later commentary must not hide an explicit date written before the strike
         if "?" in label or label.startswith("weekly"):
             exp, label = _parse_expiry(clean[prev_end:nxt], ticker, today)
@@ -410,6 +454,13 @@ def analyze_post(text: str, posted_at: datetime, handle: str = "", author_id: st
             continue
         seen.add(c.key)
         out.append(c)
+    # Flow reports ("$4.9M of SPY puts at the ask") describe someone else's trade, not a call
+    # the poster took. A real call that merely says "sweep" still carries its own fill.
+    if out and (strong_flow or (is_flow and not any(c.entry is not None for c in out))):
+        contracts = ", ".join(f"{c.ticker} {c.strike:g}{c.opt_type}" for c in out)
+        flagged.append(_note("flow", f"options flow, not the poster's trade: {contracts}",
+                             raw, posted_at, handle, author_id, post_id))
+        return [], flagged
     return out, flagged
 
 

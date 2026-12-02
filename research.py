@@ -4,7 +4,8 @@ Data: yfinance (delayed ~15 min for options; 1-minute bars for the underlying).
 Weights (sum 100) -- see README "Confidence score":
   moneyness 20 | trend vs VWAP/open 20 | strike reach vs day high/low 10 | relative volume 10
   option quality (spread/liquidity/price vs entry) 20 | consensus (# posters) 10 | poster credibility 10
-Components with no data (e.g. expired chain) are dropped and the score is rescaled.
+Components with no data (e.g. expired chain) are dropped and the score is rescaled,
+but a contract with no option quote is capped at NO_QUOTE_CAP.
 """
 from __future__ import annotations
 
@@ -25,6 +26,10 @@ RH_OPTION_CHAINS = {
     "NDX": ("NDXP", "NDX"),
     "RUT": ("RUTW", "RUT"),
 }
+
+
+# Highest Conf a contract can get without a live option quote (high band starts at 75).
+NO_QUOTE_CAP = 60
 
 
 def clamp(x, lo=0.0, hi=1.0):
@@ -290,4 +295,10 @@ def score_contract(opt_type: str, strike: float, entry: Optional[float], u: Opti
         got["poster"] = W["poster"] * cred
         avail["poster"] = W["poster"]
     tot = sum(got.values()) / sum(avail.values()) * 100 if avail else 0
+    # Rescaling drops missing parts, so a contract with no option quote could still look
+    # "high". Without a live option mark the score cannot reach the high band.
+    if "option" not in avail and tot > NO_QUOTE_CAP:
+        tot = NO_QUOTE_CAP
+        why.append(f"no option quote (capped {NO_QUOTE_CAP})")
+    why.append(f"data {len(avail)}/{len(W)}")
     return Score(int(round(tot)), got, why)
