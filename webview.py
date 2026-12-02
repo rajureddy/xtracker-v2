@@ -4,12 +4,17 @@ Serves on 127.0.0.1 only:
   GET  /           HTML table
   GET  /api/table  JSON snapshot
   POST /api/ingest batch of scraped posts (optional shared-secret header)
+  POST /api/clear  wipe today's session
+
+Requests must target Host 127.0.0.1/localhost and come from this page, a Chrome
+extension, or a non-browser client (no Origin header); other websites get 403.
 """
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 from urllib.parse import urlparse
@@ -19,6 +24,8 @@ _LOCK = threading.Lock()
 _INGEST_CB: Optional[Callable[[list], dict]] = None
 _CLEAR_CB: Optional[Callable[[], dict]] = None
 _SECRET = ""
+# Changes on every server start; open tabs compare it and reload to pick up new page code.
+_BUILD = str(int(time.time()))
 
 
 def publish(payload: dict):
@@ -151,18 +158,13 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
         <button type="button" class="chip" data-f="top" aria-pressed="false">Top</button>
         <button type="button" class="chip" data-f="flagged" aria-pressed="false">Flagged</button>
         <button type="button" class="chip" data-f="all" aria-pressed="false">All</button>
+        <button type="button" class="chip" data-f="swing" aria-pressed="false">Swing</button>
       </div>
       <span class="sep" id="sep-kinds" aria-hidden="true"></span>
       <div class="chips" id="kinds" role="group" aria-label="Ticker kind">
         <button type="button" class="chip" data-kind="both" aria-pressed="true">Both</button>
         <button type="button" class="chip" data-kind="stocks" aria-pressed="false">Stocks</button>
         <button type="button" class="chip" data-kind="etfs" aria-pressed="false">ETFs</button>
-      </div>
-      <span class="sep" id="sep-horizons" aria-hidden="true"></span>
-      <div class="chips" id="horizons" role="group" aria-label="Expiry horizon">
-        <button type="button" class="chip" data-h="both" aria-pressed="true">All expiries</button>
-        <button type="button" class="chip" data-h="0dte" aria-pressed="false">0DTE</button>
-        <button type="button" class="chip" data-h="swing" aria-pressed="false">Swing</button>
       </div>
       <span class="sep" id="sep-layouts" aria-hidden="true"></span>
       <div class="chips" id="layouts" role="group" aria-label="Layout">
@@ -177,7 +179,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
 
   <section class="panel" id="live-panel">
     <div class="tw"><table class="dt"><thead><tr>
-      <th data-k="time">Time ET</th><th data-k="ticker">Ticker</th><th data-k="type">C/P</th><th data-k="strike">Strike</th>
+      <th data-k="time">Time ET</th><th data-k="added">Added</th><th data-k="ticker">Ticker</th><th data-k="type">C/P</th><th data-k="strike">Strike</th>
       <th data-k="expiry">Expiry</th><th data-k="entry">Entry</th><th data-k="opt">Opt last/mid</th><th data-k="peak">Peak</th><th data-k="underlying">Undl</th>
       <th data-k="dist">Dist %</th><th data-k="posters">#Post</th><th data-k="conf">Conf</th><th data-k="grade">TG</th><th>Poster(s)</th><th>Why / flags</th><th>Post</th>
     </tr></thead><tbody id="tb"></tbody></table></div>
@@ -198,18 +200,25 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
 let rows=[],flagged=[],sk="conf",asc=false,view="live",savedSort=null;
 const LAYOUT_KEY="xtracker-v2-layout";
 const KIND_KEY="xtracker-v2-kind";
-const HORIZON_KEY="xtracker-v2-horizon";
 const ETF_TICKERS=new Set(["SPY","QQQ","IWM","SPX","SPXW","XSP","NDX","RUT","VIX","DIA","TQQQ","SQQQ","UVXY","VXX"]);
 let layout=(()=>{try{const v=localStorage.getItem(LAYOUT_KEY);return v==="list"||v==="group"?v:"group"}catch(e){return"group"}})();
 let kind=(()=>{try{const v=localStorage.getItem(KIND_KEY);return v==="stocks"||v==="etfs"||v==="both"?v:"both"}catch(e){return"both"}})();
-let horizon=(()=>{try{const v=localStorage.getItem(HORIZON_KEY);return v==="0dte"||v==="swing"||v==="both"?v:"both"}catch(e){return"both"}})();
 const f=x=>x==null?"-":x;
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function isEtf(t){return ETF_TICKERS.has(String(t||"").toUpperCase())}
+function todayEt(){return new Date().toLocaleDateString("en-CA",{timeZone:"America/New_York"})}
+// Keyed on the Added column (first time the contract was posted, ET).
+function postedToday(o){
+  const t=todayEt();
+  if(o.added_sort)return String(o.added_sort).slice(0,10)===t;
+  const m=/^(\d{2})\/(\d{2})/.exec(String(o.added||""));
+  return !!m&&`${m[1]}/${m[2]}`===t.slice(5,7)+"/"+t.slice(8,10);
+}
 function visibleRows(){
-  let list=view==="top"?rows.filter(o=>o.band==="green"):rows;
-  if(horizon==="0dte") list=list.filter(o=>o.bucket!=="swing");
-  else if(horizon==="swing") list=list.filter(o=>o.bucket==="swing");
+  // Swing tab = swing-bucket rows plus anything carried over from an earlier day
+  // (e.g. a swing that reached its expiry today). Every other tab = today's 0DTE posts only.
+  let list=view==="swing"?rows.filter(o=>o.bucket==="swing"||!postedToday(o)):rows.filter(o=>o.bucket!=="swing"&&postedToday(o));
+  if(view==="top") list=list.filter(o=>o.band==="green");
   if(kind==="stocks") list=list.filter(o=>!isEtf(o.ticker));
   else if(kind==="etfs") list=list.filter(o=>isEtf(o.ticker));
   return list;
@@ -220,9 +229,9 @@ function setView(v,redraw){
   view=v;
   document.querySelectorAll("#filters .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.f===v)));
   const live=document.getElementById("live-panel"), fl=document.getElementById("flag-panel");
-  const showLive=v==="live"||v==="all"||v==="top", showFl=v==="flagged"||v==="all";
+  const showLive=v==="live"||v==="all"||v==="top"||v==="swing", showFl=v==="flagged"||v==="all";
   live.hidden=!showLive; fl.hidden=!showFl;
-  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts"};
+  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts",swing:"Swing contracts"};
   document.getElementById("title").textContent=titles[v]||"Live contracts";
   syncLayoutChips();
   if(redraw!==false) draw();
@@ -233,12 +242,6 @@ function setKind(k){
   syncLayoutChips();
   draw();
 }
-function setHorizon(h){
-  horizon=(h==="0dte"||h==="swing")?h:"both";
-  try{localStorage.setItem(HORIZON_KEY,horizon)}catch(e){}
-  syncLayoutChips();
-  draw();
-}
 function setLayout(l){
   layout=l==="list"?"list":"group";
   try{localStorage.setItem(LAYOUT_KEY,layout)}catch(e){}
@@ -246,16 +249,13 @@ function setLayout(l){
   draw();
 }
 function syncLayoutChips(){
-  const show=view==="live"||view==="all"||view==="top";
+  const show=view==="live"||view==="all"||view==="top"||view==="swing";
   document.getElementById("layouts").hidden=!show;
   document.getElementById("kinds").hidden=!show;
-  document.getElementById("horizons").hidden=!show;
   document.getElementById("sep-layouts").hidden=!show;
   document.getElementById("sep-kinds").hidden=!show;
-  document.getElementById("sep-horizons").hidden=!show;
   document.querySelectorAll("#layouts .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.l===layout)));
   document.querySelectorAll("#kinds .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.kind===kind)));
-  document.querySelectorAll("#horizons .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.h===horizon)));
 }
 function tgBadge(band,grade){
   if(!band)return"";
@@ -291,11 +291,12 @@ function rowHtml(o){const cc=o.conf>=75?"hi":o.conf>=50?"mid":"lo";
 const tags=(o.flags&&o.flags.length)?` <span class="tag">[${esc(o.flags.join(","))}]</span>`:"";
 const tg=o.grade?`<td class="num">${tgBadge(o.band,o.grade)}</td>`:`<td class="num">-</td>`;
 const tgCls=o.band?` tg-${o.band} tg-hit`:"";
-return `<tr class="${o.type}${o.posters>=2?" multi":""}${tgCls}"><td class="num">${o.time}</td><td class="tk">${esc(o.ticker)}</td><td class="cp">${o.type=="C"?"CALL":"PUT"}</td>
+return `<tr class="${o.type}${o.posters>=2?" multi":""}${tgCls}"><td class="num">${o.time}</td><td class="num">${esc(o.added||"—")}</td><td class="tk">${esc(o.ticker)}</td><td class="cp">${o.type=="C"?"CALL":"PUT"}</td>
 <td class="num">${o.strike}</td><td>${esc(o.expiry)}</td><td class="num">${f(o.entry)}</td><td class="num">${esc(o.opt)}${moveArrow(o.move)}</td>${peakHtml(o)}<td class="num">${f(o.underlying)}</td><td class="num">${o.dist==null?"-":o.dist.toFixed(2)}</td>
 <td class="num">${o.posters}</td><td class="num ${cc}">${o.conf}</td>${tg}<td class="poster">${posterHtml(o)}</td><td class="why">${esc(o.why)}${tags}</td>
 <td>${o.url?`<a href="${esc(o.url)}" target="_blank" rel="noopener">post</a>`:""}</td></tr>`}
 function cmpVal(a,b,k){let x=a[k],y=b[k];if(k==="ticker"){x=(x||"").toString().toUpperCase();y=(y||"").toString().toUpperCase();return x<y?-1:x>y?1:0}
+if(k==="added"){x=a.added_sort||a.added||"";y=b.added_sort||b.added||"";return x<y?-1:x>y?1:0}
 if(k==="grade"){x=a.grade==null?-1e9:-a.grade;y=b.grade==null?-1e9:-b.grade;return x>y?1:x<y?-1:0}
 x=x==null?-1e9:x;y=y==null?-1e9:y;return x>y?1:x<y?-1:0}
 function sortRows(list){
@@ -315,16 +316,16 @@ function groupRows(list){
 }
 function renderBucket(parts,label,list,showHeader){
   if(!list.length)return;
-  if(showHeader)parts.push(`<tr class="sec"><td colspan="16">${esc(label)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
+  if(showHeader)parts.push(`<tr class="sec"><td colspan="17">${esc(label)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
   if(layout==="list"){for(const o of sortRows(list))parts.push(rowHtml(o));return}
   for(const g of groupRows(list)){
-    parts.push(`<tr class="grp"><td colspan="16">${esc(g.t)}<span class="n">${g.n} contract${g.n===1?"":"s"}</span><span class="best">best ${g.best<-1e8?"—":g.best}</span></td></tr>`);
+    parts.push(`<tr class="grp"><td colspan="17">${esc(g.t)}<span class="n">${g.n} contract${g.n===1?"":"s"}</span><span class="best">best ${g.best<-1e8?"—":g.best}</span></td></tr>`);
     for(const o of g.items)parts.push(rowHtml(o));
   }
 }
 function renderHorizon(parts,horizonLabel,list,showHorizon,showKindSplit){
   if(!list.length)return;
-  if(showHorizon)parts.push(`<tr class="sec"><td colspan="16">${esc(horizonLabel)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
+  if(showHorizon)parts.push(`<tr class="sec"><td colspan="17">${esc(horizonLabel)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
   const etfs=list.filter(o=>isEtf(o.ticker));
   const stocks=list.filter(o=>!isEtf(o.ticker));
   if(kind==="etfs")renderBucket(parts,"ETFs / indexes",etfs,false);
@@ -340,25 +341,14 @@ const shown=visibleRows();
 const empty=document.getElementById("empty");
 empty.hidden=shown.length>0;
 const emptyMsg=()=>{
-  if(view==="top"){
-    if(horizon==="swing")return kind==="etfs"?"No green-list swing ETF posts yet.":kind==="stocks"?"No green-list swing stock posts yet.":"No green-list swing posts yet.";
-    if(horizon==="0dte")return kind==="etfs"?"No green-list 0DTE ETF posts yet.":kind==="stocks"?"No green-list 0DTE stock posts yet.":"No green-list 0DTE posts yet.";
-    return kind==="etfs"?"No green-list ETF posts yet.":kind==="stocks"?"No green-list stock posts yet.":"No posts yet from the green list.";
-  }
-  if(horizon==="swing")return kind==="etfs"?"No swing ETF / index contracts yet.":kind==="stocks"?"No swing stock contracts yet.":"No swing contracts yet.";
-  if(horizon==="0dte")return kind==="etfs"?"No 0DTE ETF / index contracts yet.":kind==="stocks"?"No 0DTE stock contracts yet.":"No 0DTE contracts yet.";
+  if(view==="top")return kind==="etfs"?"No green-list ETF posts yet.":kind==="stocks"?"No green-list stock posts yet.":"No posts yet from the green list.";
+  if(view==="swing")return kind==="etfs"?"No swing ETF / index contracts yet.":kind==="stocks"?"No swing stock contracts yet.":"No swing contracts yet.";
   return kind==="etfs"?"No ETF / index contracts yet.":kind==="stocks"?"No stock contracts yet.":"No live contracts with a real strike and call/put.";
 };
 empty.textContent=emptyMsg();
 document.querySelectorAll("th[data-k]").forEach(th=>th.classList.toggle("sort-on",th.dataset.k===sk));
 const parts=[];
-const zerodte=shown.filter(o=>o.bucket!=="swing");
-const swings=shown.filter(o=>o.bucket==="swing");
-const hasBothHorizons=horizon==="both"&&zerodte.length>0&&swings.length>0;
-const showKindSplit=kind==="both";
-const showSwingBanner=horizon==="swing"||hasBothHorizons||(horizon==="both"&&swings.length>0);
-renderHorizon(parts,"0DTE",zerodte,hasBothHorizons,showKindSplit);
-renderHorizon(parts,"Swing",swings,showSwingBanner&&horizon!=="0dte",showKindSplit);
+renderHorizon(parts,view==="swing"?"Swing":"0DTE",shown,false,kind==="both");
 document.getElementById("tb").innerHTML=parts.join("")}
 function drawFlagged(items){
 const bandRank={green:0,orange:1,yellow:2};
@@ -380,9 +370,10 @@ document.getElementById("fb").innerHTML=list.map(o=>{
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;asc=(sk==k)?!asc:false;sk=k;draw()});
 document.querySelectorAll("#filters .chip").forEach(ch=>ch.onclick=()=>setView(ch.dataset.f));
 document.querySelectorAll("#kinds .chip").forEach(ch=>ch.onclick=()=>setKind(ch.dataset.kind));
-document.querySelectorAll("#horizons .chip").forEach(ch=>ch.onclick=()=>setHorizon(ch.dataset.h));
 document.querySelectorAll("#layouts .chip").forEach(ch=>ch.onclick=()=>setLayout(ch.dataset.l));
-async function load(){try{const j=await (await fetch("/api/table",{cache:"no-store"})).json();rows=j.rows||[];flagged=j.flagged||[];
+async function load(){try{const j=await (await fetch("/api/table",{cache:"no-store"})).json();
+if(j.build&&j.build!=="__BUILD__"){location.reload();return}
+rows=j.rows||[];flagged=j.flagged||[];
 document.getElementById("asof").textContent="as of "+(j.asof||"—")+" ET";const s=j.summary||{};
 document.getElementById("sum").innerHTML=`
 <div class="kpi"><span class="k">Posts</span><span class="v">${s.posts||0}</span></div>
@@ -404,15 +395,32 @@ setView("live",false);load();setInterval(load,__INT__*1000);
 </body></html>"""
 
 
+def _local_hosts(port: int) -> set[str]:
+    return {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+
+def _origin_allowed(origin: str, port: int) -> bool:
+    """Browsers attach Origin to every cross-site POST/fetch. Allow only our own page and
+    Chrome extensions; requests without Origin are non-browser clients (smoke_ingest, curl)."""
+    if not origin:
+        return True
+    if origin.startswith("chrome-extension://"):
+        return True
+    return origin in {f"http://{h}" for h in _local_hosts(port)}
+
+
 def _cors(handler: BaseHTTPRequestHandler):
-    # Extension pages and content scripts hit localhost from chrome-extension:// origins.
-    handler.send_header("Access-Control-Allow-Origin", "*")
+    # Reflect only allowed origins (never "*") so other websites cannot read the table.
+    origin = handler.headers.get("Origin", "")
+    if origin and _origin_allowed(origin, handler.server.server_address[1]):
+        handler.send_header("Access-Control-Allow-Origin", origin)
+        handler.send_header("Vary", "Origin")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
     handler.send_header("Access-Control-Allow-Headers", "Content-Type, X-Ingest-Secret")
 
 
 def serve(port=8081, interval=30, host="127.0.0.1"):
-    page = PAGE.replace("__INT__", str(interval)).encode()
+    page = PAGE.replace("__INT__", str(interval)).replace("__BUILD__", _BUILD).encode()
 
     class H(BaseHTTPRequestHandler):
         def do_OPTIONS(self):
@@ -420,11 +428,23 @@ def serve(port=8081, interval=30, host="127.0.0.1"):
             _cors(self)
             self.end_headers()
 
+        def _request_ok(self) -> bool:
+            """Block other websites (bad Origin) and DNS-rebinding (Host not localhost)."""
+            if self.headers.get("Host", "") not in _local_hosts(port):
+                self._json(403, {"error": "bad host"})
+                return False
+            if not _origin_allowed(self.headers.get("Origin", ""), port):
+                self._json(403, {"error": "origin not allowed"})
+                return False
+            return True
+
         def do_GET(self):
+            if not self._request_ok():
+                return
             path = urlparse(self.path).path
             if path.startswith("/api/table"):
                 with _LOCK:
-                    body, ct = json.dumps(STATE["payload"]).encode(), "application/json"
+                    body, ct = json.dumps({**STATE["payload"], "build": _BUILD}).encode(), "application/json"
             elif path in ("/", "/index.html"):
                 body, ct = page, "text/html; charset=utf-8"
             else:
@@ -454,6 +474,8 @@ def serve(port=8081, interval=30, host="127.0.0.1"):
             return self.headers.get("X-Ingest-Secret", "") == _SECRET
 
         def do_POST(self):
+            if not self._request_ok():
+                return
             path = urlparse(self.path).path
             if path not in ("/api/ingest", "/api/clear"):
                 self.send_error(404)

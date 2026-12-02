@@ -43,19 +43,43 @@ def _strip_at(handle: str) -> str:
 
 
 def _callout_minute(c: OptionCall) -> str:
-    """Bucket posts by posted minute ET — same minute can merge; different minutes stay separate rows."""
+    """Posted minute ET (used for same-minute multi-poster merges and Added display)."""
     if not c.posted_at:
         return ""
     return c.posted_at.astimezone(ET).strftime("%Y-%m-%d %H:%M")
 
 
-def _row_key(c: OptionCall) -> tuple:
-    """One row per ticker/strike/side/expiry/callout-minute.
+def _handle_key(handle: str) -> str:
+    return (handle or "").lstrip("@").strip().lower()
 
-    Same strike at different times stays unique. Only posts that share the same
-    callout minute (and contract) are combined onto one row.
-    """
+
+def _row_key(c: OptionCall) -> tuple:
+    """Default new-row key: contract + callout minute."""
     return (*c.key, _callout_minute(c))
+
+
+def _resolve_row_key(groups: dict, c: OptionCall) -> tuple:
+    """Place a call onto an existing row when it is a repost or same-minute consensus.
+
+    - Same contract + same handle → always one row (collapses minute-by-minute spam).
+    - Same contract + different handle + same callout minute → merge (consensus).
+    - Same contract + different handle + different minute → new row.
+    """
+    ck = c.key
+    handle = _handle_key(c.handle)
+    minute = _callout_minute(c)
+    # 1) Collapse same-poster updates / spam on this contract.
+    if handle:
+        for key, calls in groups.items():
+            if key[:4] != ck:
+                continue
+            if any(_handle_key(x.handle) == handle for x in calls):
+                return key
+    # 2) Same-minute consensus across posters.
+    for key, calls in groups.items():
+        if key[:4] == ck and len(key) > 4 and key[4] == minute:
+            return key
+    return (*ck, minute)
 
 
 def _status_id_from_url(url: str) -> str:
@@ -78,13 +102,15 @@ def normalize_plugin_record(rec: dict) -> dict | None:
         created = datetime.fromtimestamp(created / (1000 if created > 1e12 else 1), tz=timezone.utc).isoformat()
     if not created:
         created = datetime.now(timezone.utc).isoformat()
-    if isinstance(created, str) and not created.endswith("Z") and "+" not in created[10:]:
-        # bare ISO without tz → treat as UTC
+    if isinstance(created, str):
+        # Keep any explicit offset (Z, +hh:mm, -hh:mm); bare ISO without tz → treat as UTC.
         try:
-            datetime.fromisoformat(created)
-            created = created + ("Z" if "T" in created else "")
+            dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            created = dt.isoformat()
         except ValueError:
-            created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            created = datetime.now(timezone.utc).isoformat()
     if not pid:
         pid = "p" + hashlib.sha1(f"{handle}|{created}|{text}".encode()).hexdigest()[:16]
     author_id = str(rec.get("author_id") or handle or pid)
@@ -294,6 +320,9 @@ class Tracker:
         self._quotes: dict[tuple, dict] = {}
         self._peaks: dict[tuple, float] = {}   # contract key -> high-water option mark
         self._marks: dict[tuple, float] = {}   # contract key -> last seen mark (for arrows)
+        # OptionCall.key -> distinct handles across every callout-minute row of that contract.
+        # Rows stay split by minute for display; consensus counts the whole contract.
+        self._contract_handles: dict[tuple, list[str]] = {}
         self.quotes_fetched = 0
         self.quotes_cached = 0
         self.users: dict = {}
@@ -301,7 +330,7 @@ class Tracker:
         self.flagged = []
         self._flagged_keys = set()
         self._seen_post_ids: set[str] = set()
-        self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0}
+        self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0, "backdated_swings": 0}
         day = (log_day or datetime.now(ET).date()).isoformat()
         LOG_DIR.mkdir(exist_ok=True)
         self.log_day = date.fromisoformat(day)
@@ -333,6 +362,7 @@ class Tracker:
             self._quotes.clear()
             self._peaks.clear()
             self._marks.clear()
+            self._contract_handles.clear()
             self.users.clear()
             self.rows = []
             self.quotes_fetched = 0
@@ -340,7 +370,7 @@ class Tracker:
             self.flagged = []
             self._flagged_keys.clear()
             self._seen_post_ids.clear()
-            self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0}
+            self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0, "backdated_swings": 0}
         if clear_logs:
             for f in (self.calls_csv, self.scores_csv, self.flagged_csv):
                 if f.exists():
@@ -350,9 +380,10 @@ class Tracker:
     def _load_logs(self):
         """Rebuild today's table from the CSV logs so a restart is not a fresh sync."""
         try:
+            # Flagged first, so calls re-flagged on reload are de-duplicated, not re-logged.
+            n_flags = self._load_flagged()
             n_calls = self._load_calls()
             n_swings = self._load_open_swings()
-            n_flags = self._load_flagged()
             self._load_peaks()
             self._load_swing_peaks()
             self._persist_open_swings()  # drop expired from the durable file
@@ -392,8 +423,14 @@ class Tracker:
                 if text and posted is not None:
                     if _is_prior_gain(text):
                         continue
-                    parsed, _notes = analyze_post(text, posted, handle, handle, post_id)
+                    parsed, notes = analyze_post(text, posted, handle, handle, post_id)
                     loaded = parsed
+                    if not parsed and notes:
+                        # Logged as a call under older rules, now flagged (e.g. flow) —
+                        # move it to Flagged instead of restoring the stale CSV values.
+                        for note in notes:
+                            self._add_flag(note)
+                        continue
                 if not loaded:
                     c = _call_from_csv(row)
                     if c is None:
@@ -408,7 +445,8 @@ class Tracker:
                     if sig in seen:
                         continue
                     seen.add(sig)
-                    self.groups.setdefault(_row_key(c), []).append(c)
+                    key = _resolve_row_key(self.groups, c)
+                    self.groups.setdefault(key, []).append(c)
                     self.stats["calls"] += 1
                     self._remember_loaded_post(c.post_id)
                     n += 1
@@ -556,20 +594,25 @@ class Tracker:
                     dt = datetime.fromisoformat(str(raw_t).replace("Z", "+00:00")).astimezone(ET)
                 except ValueError:
                     dt = datetime.now(ET)
-                if self.session_start and dt < self.session_start:
-                    self.stats["stale_skipped"] += 1
-                    if pid:
-                        self._seen_post_ids.add(pid)  # don't reprocess forever
-                    continue
                 if pid:
-                    self._seen_post_ids.add(pid)
-                self.stats["posts"] += 1
+                    self._seen_post_ids.add(pid)  # also stops stale posts being reprocessed forever
                 handle = u.get("username", p.get("author_id", ""))
                 calls, notes = analyze_post(_post_text(p), dt, handle, p.get("author_id", ""), p.get("id", ""))
+                if self.session_start and dt < self.session_start:
+                    # Posted before this session (Chrome backlog, older days). Keep only swing
+                    # contracts that have not expired yet; drop 0DTE calls and flagged notes.
+                    calls = [c for c in calls if _swing_still_open(c, self.log_day)]
+                    if not calls:
+                        self.stats["stale_skipped"] += 1
+                        continue
+                    self.stats["backdated_swings"] += len(calls)
+                    notes = []
+                self.stats["posts"] += 1
                 for note in notes:
                     self._add_flag(note)
                 for c in calls:
-                    self.groups.setdefault(_row_key(c), []).append(c)
+                    key = _resolve_row_key(self.groups, c)
+                    self.groups.setdefault(key, []).append(c)
                     self.stats["calls"] += 1
                     self._log_call(c)
 
@@ -634,8 +677,17 @@ class Tracker:
         creds = [x for x in (poster_cred(self.users.get(c.author_id), asof) for c in calls) if x is not None]
         cred = max(creds) if creds else None
         base_flags = tuple(sorted({f for c in calls for f in c.flags} - ({"no-entry"} if entry else set())))
-        sig = (tuple(handles), entry, base_flags, cred, first.expiry == asof.date())
+        agree = len(self._contract_handles.get(first.key) or handles)
+        sig = (tuple(handles), entry, base_flags, cred, first.expiry == asof.date(), agree)
         return first, handles, entry, cred, base_flags, sig
+
+    def _index_contract_handles(self, items):
+        """Distinct posters per contract (ticker/strike/side/expiry), ignoring callout minute."""
+        by: dict[tuple, dict[str, None]] = {}
+        for _key, calls in items:
+            for c in calls:
+                by.setdefault(c.key, {})[c.handle.lower()] = None
+        self._contract_handles = {k: list(v) for k, v in by.items()}
 
     @staticmethod
     def _opt_mark(q) -> float | None:
@@ -663,7 +715,7 @@ class Tracker:
 
     def _score_row(self, calls, asof: datetime, u, q, with_quotes: bool):
         first, handles, entry, cred, base_flags, sig = self._contract_inputs(calls, asof)
-        posters = len(handles)
+        posters = sig[-1]  # distinct posters on the whole contract, not just this row
         sc = score_contract(first.opt_type, first.strike, entry, u, q, posters, cred, first.expiry == asof.date())
         if with_quotes and self.md.source == "robinhood" and q is None and first.expiry and first.expiry >= asof.date():
             note = self.md.option_error(first.ticker, first.expiry, first.opt_type, first.strike)
@@ -741,6 +793,7 @@ class Tracker:
         self._prune_expired_swings(asof.date())
         with self._lock:
             items = list(self.groups.items())
+        self._index_contract_handles(items)
         by_key: dict = {}
         fetch_keys = []
         now_ts = time.time()
@@ -822,7 +875,8 @@ def fmt(x, nd=2):
 
 GREY_TAGS = {"expired", "flow", "no-entry", "exp-assumed", "side-assumed", "cents?", "short?", "strike-far"}
 FLAG_LABEL = {"prior-gain": "previous gain", "no-strike": "no real strike",
-              "conditional": "depends on price", "potential": "potential setup"}
+              "conditional": "depends on price", "potential": "potential setup",
+              "flow": "options flow"}
 
 
 def _post_text(p: dict) -> str:
@@ -934,13 +988,22 @@ def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None
         m["url"] = own.url if own else ""
         m["avatar"] = avatars.get((m["handle"] or "").lstrip("@").lower(), "")
     latest = max(r["calls"], key=lambda x: x.posted_at or c.posted_at or datetime.min.replace(tzinfo=ET))
+    first_posted = min(
+        (x.posted_at for x in r["calls"] if x.posted_at),
+        default=c.posted_at,
+    )
     peak = r.get("peak")
     move = r.get("move")
     peak_pct = None
     if peak is not None and r["entry"]:
         peak_pct = round((peak - r["entry"]) / r["entry"] * 100, 1)
     day = today or datetime.now(ET).date()
+    bucket = _bucket_for(c, day)
+    # First callout on the list (all horizons / ticker kinds) — MM/DD HH:MM ET.
+    added = first_posted.astimezone(ET).strftime("%m/%d %H:%M") if first_posted else ""
     return dict(time=latest.posted_at.strftime("%H:%M") if latest.posted_at else "",
+                added=added,
+                added_sort=first_posted.astimezone(ET).strftime("%Y-%m-%d %H:%M") if first_posted else "",
                 ticker=c.ticker, type=c.opt_type, strike=c.strike,
                 expiry=_expiry_display(c), entry=r["entry"], opt="-" if not q else f"{fmt(q.last)}/{fmt(q.mid)}",
                 peak=None if peak is None else round(peak, 2),
@@ -950,7 +1013,7 @@ def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None
                 posters=r.get("posters", len(r["handles"])), conf=sc.total, handles=r["handles"], marks=marks,
                 grade=grade, band=band, why=", ".join(sc.reasons),
                 flags=r["flags"], url=latest.url or c.url,
-                bucket=_bucket_for(c, day),
+                bucket=bucket,
                 expiry_iso=c.expiry.isoformat() if c.expiry else "")
 
 
@@ -1049,7 +1112,7 @@ def run_plugin(interval=30, start="09:00", end="16:00", ignore_hours=False, web=
     s_h, e_h = dtime.fromisoformat(start), dtime.fromisoformat(end)
     now0 = datetime.now(ET)
     # Session starts at today's --start (ET). Older Chrome backlog / smoke / prior-day
-    # posts are skipped so the table only reflects the current market day.
+    # posts are skipped, except swing contracts that have not expired yet (kept until expiry).
     session_start = now0.replace(hour=s_h.hour, minute=s_h.minute, second=0, microsecond=0)
     tr = Tracker(MarketData(ttl=max(interval - 5, 10), source=md_source),
                  session_start=session_start, fresh=fresh, quote_ttl=interval)
@@ -1131,7 +1194,7 @@ def run_plugin(interval=30, start="09:00", end="16:00", ignore_hours=False, web=
                               f"{tr.load_note + '  ' if tr.load_note else ''}"
                               f"ingested={tr.stats['ingested']} posts={tr.stats['posts']} "
                               f"calls={tr.stats['calls']} dups={tr.stats['duplicates']} "
-                              f"stale={tr.stats['stale_skipped']}  "
+                              f"stale={tr.stats['stale_skipped']} backdated_swings={tr.stats['backdated_swings']}  "
                               f"quotes {tr.quotes_fetched} fetched, {tr.quotes_cached} cached  "
                               f"next in {interval}s")
             elif session_over:

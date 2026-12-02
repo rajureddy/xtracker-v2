@@ -18,7 +18,7 @@ Local desk at **http://127.0.0.1:8081**:
 |---|---|
 | **Live** | Live option contracts only (parsed call/put + strike). Default view. |
 | **Top** | Same table, but only rows where a poster is on the TraderGrader **green** list. Sorts by TG rank (best first). |
-| **Flagged** | Posts that are **not** live calls: no real strike, two outcomes / conditional, or a trade idea that was never entered. Not scored. |
+| **Flagged** | Posts that are **not** live calls: no real strike, two outcomes / conditional, a trade idea that was never entered, or an options-flow report (someone else's "$4.9M of puts at the ask", no entry from the poster). Not scored. |
 | **All** | Live contracts and flagged notes together. |
 | **Both** | Show ETFs/indexes and stocks in one table (two sections when Both is on). |
 | **Stocks** | Only single-name tickers (MU, NVDA, AAPL, …). |
@@ -67,6 +67,10 @@ One row = one contract. Multiple posts from the same or different people on that
 
 Robinhood quote-only underlyings often lack VWAP/open/high/low, so trend / reach / RVOL may be skipped and Conf is rescaled from what remains.
 
+A contract with **no live option quote** is capped at **60**, so missing data cannot push it into the high band. `Why` ends with `data n/7`, the number of parts that had data.
+
+**#Post / Consensus** counts distinct posters on the whole contract (ticker / strike / C|P / expiry), even when their posts landed in different minutes and show as separate rows.
+
 ### KPI strip
 
 The numbers under the title (Posts, Live calls, Contracts, Calls/Puts, Conf bands, ≥2 posters, Flagged) are counts from the current day’s scored table and flagged list.
@@ -78,6 +82,7 @@ The numbers under the title (Posts, Live calls, Contracts, Calls/Puts, Conf band
 - Scores contracts with live quotes (Robinhood MCP or Yahoo)
 - Serves a watchlist at **http://127.0.0.1:8081**
 - Reloads today’s CSV on restart so a refresh is not a blank “fresh sync”
+- Skips posts from before the session start, **except swing contracts that have not expired yet** — a backdated swing (e.g. yesterday’s `$NVDA 12/12 190C`) is kept and carried until its expiry day
 - Highlights TraderGrader handles from `tradergrader.json` (green / orange / yellow)
 - Splits the table into **Stocks** vs **ETFs** (SPY, QQQ, IWM, SPX, XSP, …)
 

@@ -29,6 +29,16 @@ CASES = [
     # TP update: ignore stock close / TP levels; take "from the 12.70 entry"
     ("TP1 HIT: $TSM 11/27 360P   5m close at 347.66, through TP1 349.26. Option at 16.25, +28.0% from the 12.70 entry",
      ("TSM", "P", 360, "11/27", 12.70)),
+    # X renders "@0.49" as an "@0" mention link, so scraped text reads "@0 .49" (2026-12-02 posts)
+    ("$TSLA 412.5P 12/2  @0 .49  @tradergrader", ("TSLA", "P", 412.5, "12/02", 0.49)),
+    ("Trade Alert SPX $7390P 12/02  @12 .00 Day Trade  @TraderGrader", ("SPX", "P", 7390, "12/02", 12.0)),
+    ("$SNDK Dec 4 C91.88  @2 .10", ("SNDK", "C", 91.88, "12/04", 2.10)),
+    ("Trade Alert LOTTO SPY $736P 12/02  @0 .25  @0 .25 Day Trade  @TraderGrader", ("SPY", "P", 736, "12/02", 0.25)),
+    # "Dec" before the strike is the expiry month, not a ticker
+    ("02 Dec 743C @ 61 $SPY", ("SPY", "C", 743, "12/02", 0.61)),
+    # bare ordinal day after the contract is the expiry (T is Fri 10/30 -> Wed 11/04)
+    ("$mu 740c 4th 15.80 HOW TO BUY A DIP 101", ("MU", "C", 740, "11/04", 15.8)),
+    ("I'm in $SPX 7340 puts but don't really love it my AVG is 6.00 on these", ("SPX", "P", 7340, "0DTE?", 6.0)),
 ]
 NEG = ["$TSLA 395C 10/30 | $1.18 → $4.35 | +269%", "EXIT ALERT $SPX $7785C 10/30/26 @ $0.20", "GM! Happy Friday $SPY $QQQ",
        "1,700 stocks are down 2% or more today", "$AIOK update; $31.09 NHOD",
@@ -37,7 +47,16 @@ NEG = ["$TSLA 395C 10/30 | $1.18 → $4.35 | +269%", "EXIT ALERT $SPX $7785C 10/
        "HIGHLIGHT TRADES JUST FROM THIS WEEK $LMT $635 30 OCT 26 CALL with ENTRY AND EXIT",
        "$XSP 760p 0.35  3.40 871%+",
        "$3.9K PROFIT IN 5 MINUTES TRADING SPX 0DTE! Once SPX held above my 7655 call trigger, I entered 7705C . I locked in",
-       "#lottofriday Ideas so Far Today:\n71% Win ratio today\n\nMU 780c 1351%\nNBIS 118c 446%\nMETA 645c 334%\n\nFailed:\nSNDK\nMETA"]
+       "#lottofriday Ideas so Far Today:\n71% Win ratio today\n\nMU 780c 1351%\nNBIS 118c 446%\nMETA 645c 334%\n\nFailed:\nSNDK\nMETA",
+       # 2026-12-02 recaps / brags that showed up as live calls
+       "BDT LIVE took $AVGO 337.5 C at 1.60 this morning, currently 3.05",
+       "Gotta start trusting these top side @onsightlabs Nodes!!! IWM pumping!!! $277 Calls were 0.11 on PML touch "
+       "Could’ve taken some profits & caught a @Lostsymbol4 multi-bagger type play",
+       "A member's $SPX 7400 puts off the 7417-7420 break this morning, using the team's levels: +$3,350 across 25 contracts.",
+       "The $SPY 741c went green",
+       "$94 into $380 $QQQ 669P   I hope you’re ready for what’s coming.",
+       "$260 $QQQ wow.   You have the plans for what needs to break out to confirm holding calls - careful here. "
+       "Otherwise anticipate an entry into the $QQQ 669P /668P"]
 FLAGGED = [
     ("$RKLB looks like an insane long-term opportunity. The estimates shown put 2026 revenue around $940M.", "no-strike"),
     ("$HOOD Trade Idea: November 6th 86C. Trigger: 85.28. This means we have a setup if price can defend and the dip gets bought. Below it is hands off for long.", "conditional"),
@@ -49,6 +68,17 @@ FLAGGED = [
     ("$TWLO Trade Idea: November 6th 210C. Trigger: 206.91 Target: 215.79 Stop: 202. If you see a first move down tomorrow, wait one more day.", "potential"),
     ("$TSLA Trade Idea: Nov 6 410C. Trigger: 400. Targets: 410, 414. Stop: 395. Calls can work above 400 this week.", "potential"),
     ("$QQQ Trade Idea: Nov 5 700C. Trigger: 693. Target: 700. Stop: 690. If QQQ can hold 685 and reclaim 700 a bottom should form.", "potential"),
+    # 2026-12-02: a lowercase word before the strike is not a ticker
+    ("added 743C @.16 lotto size ; looking for potential range day", "no-strike"),
+    # Flow reports stay flagged even when a size looks like a fill
+    ("Someone just loaded $8.6M+ of $AMZN calls   $2.6M on Jan '27 $270C $2.1M on Jan '27 $260C 9 orders in under an hour  "
+     "Amazon's at $262 and they keep reloading.", "flow"),
+    ("Someone bought 78,096 contracts of the $775c on $SPY targeting the December 31st expiry.  "
+     "The order was made above the ask and 4.6% OTM.", "flow"),
+    ("If you missed today's flow, here's the 7 most unusual trades from the session   $NVDA Jun '27 170C: $19.4 MILLION "
+     "in 5 prints, led by a $7.3M block $AMZN calls: $8.6M+ across 9 prints, led by Jan '27 270C $2.6M", "flow"),
+    ("You could buy 100 shares of $AVGO right now for about $33,836.  Or you could buy the $350 call LEAP expiring "
+     "January 2028 for about $6,983.", "potential"),
 ]
 ok = 0
 for txt, exp in CASES:
@@ -73,4 +103,39 @@ flow_live, flow_notes = analyze_post(flow_txt, T)
 flow_ok = (not any(c.strike == 4 for c in flow_live)) and any("print" in (n.detail or "") for n in flow_notes)
 ok += flow_ok
 print("OK " if flow_ok else "BAD", "(no strike-4 from put prints)", [(c.strike, c.expiry_label) for c in flow_live], [(n.reason, n.detail) for n in flow_notes])
-print(f"{ok}/{len(CASES)+len(NEG)+len(FLAGGED)+1} passed")
+# Flow list: each contract takes the date written before it; "$1.29M" sizes are not entries
+amd_txt = ("$AMD up 7% since Monday.   But as it went up puts were being bought the entire time.   "
+           "$14M ask-side today: Dec 2 457.5P - $1.29M Dec 4 460P - $1.24M Dec 18 450P - $2.54M  "
+           "Now the question is if this is a hedge for the rally or a bet for a fade.   455 on AMD is very strong")
+amd_live, amd_notes = analyze_post(amd_txt, T)
+amd = [n.detail for n in amd_notes if n.reason == "flow"]
+amd_ok = (not amd_live) and amd == ["options flow, not the poster's trade: AMD 457.5P, AMD 460P, AMD 450P"]
+ok += amd_ok
+print("OK " if amd_ok else "BAD", "(flow post -> flagged, not live)", [c.key for c in amd_live], amd)
+# A real call that only says "sweep" in commentary keeps its fill and stays live
+sw = [(c.ticker, c.strike, c.entry) for c in parse_post("$SPY 747c .42   Don't go heavy against momentum  Needs vwap to sweep and hold", T)]
+sw_ok = sw == [("SPY", 747.0, 0.42)]
+ok += sw_ok
+print("OK " if sw_ok else "BAD", "(call mentioning 'sweep' stays live)", sw)
+# "TICKER strike date" list: a date before the next ticker belongs to the previous contract
+scan_txt = "LIVE scanner plays $AVGO 352.5C 11/11 $SMCI 29.5C 11/13 $ORCL 127C 11/13"
+scan = [(c.ticker, c.expiry_label) for c in parse_post(scan_txt, T)]
+scan_ok = scan == [("AVGO", "11/11"), ("SMCI", "11/13"), ("ORCL", "11/13")]
+ok += scan_ok
+print("OK " if scan_ok else "BAD", "(scanner list expiries)", scan)
+# Sentence period after the fill is not part of a size
+nv = [(c.expiry_label, c.entry) for c in parse_post("$NVDA 165p for 11/13 @ 1.9. Stop Loss over 172.5.", T)]
+nv_ok = nv == [("11/13", 1.9)]
+ok += nv_ok
+print("OK " if nv_ok else "BAD", "(entry before a period)", nv)
+# "calls $2.6M" is a dollar size, never strike 2; "Jan '27" is the Jan 2027 monthly
+amzn_live, amzn_notes = analyze_post(FLAGGED[-4][0], T)
+amzn_ok = (not amzn_live) and "AMZN 270C, AMZN 260C" in " ".join(n.detail for n in amzn_notes) \
+    and not any("AMZN 2C" in n.detail for n in amzn_notes)
+ok += amzn_ok
+print("OK " if amzn_ok else "BAD", "(no strike-2 from $2.6M)", [n.detail for n in amzn_notes])
+jan = [c.expiry_label for c in parse_post("$NVDA Jan '27 170C @ 19.40", T)]
+jan_ok = jan == ["Jan 27"]
+ok += jan_ok
+print("OK " if jan_ok else "BAD", "(Jan '27 expiry)", jan)
+print(f"{ok}/{len(CASES)+len(NEG)+len(FLAGGED)+7} passed")
