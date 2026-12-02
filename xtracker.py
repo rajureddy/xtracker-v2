@@ -43,19 +43,43 @@ def _strip_at(handle: str) -> str:
 
 
 def _callout_minute(c: OptionCall) -> str:
-    """Bucket posts by posted minute ET — same minute can merge; different minutes stay separate rows."""
+    """Posted minute ET (used for same-minute multi-poster merges and Added display)."""
     if not c.posted_at:
         return ""
     return c.posted_at.astimezone(ET).strftime("%Y-%m-%d %H:%M")
 
 
-def _row_key(c: OptionCall) -> tuple:
-    """One row per ticker/strike/side/expiry/callout-minute.
+def _handle_key(handle: str) -> str:
+    return (handle or "").lstrip("@").strip().lower()
 
-    Same strike at different times stays unique. Only posts that share the same
-    callout minute (and contract) are combined onto one row.
-    """
+
+def _row_key(c: OptionCall) -> tuple:
+    """Default new-row key: contract + callout minute."""
     return (*c.key, _callout_minute(c))
+
+
+def _resolve_row_key(groups: dict, c: OptionCall) -> tuple:
+    """Place a call onto an existing row when it is a repost or same-minute consensus.
+
+    - Same contract + same handle → always one row (collapses minute-by-minute spam).
+    - Same contract + different handle + same callout minute → merge (consensus).
+    - Same contract + different handle + different minute → new row.
+    """
+    ck = c.key
+    handle = _handle_key(c.handle)
+    minute = _callout_minute(c)
+    # 1) Collapse same-poster updates / spam on this contract.
+    if handle:
+        for key, calls in groups.items():
+            if key[:4] != ck:
+                continue
+            if any(_handle_key(x.handle) == handle for x in calls):
+                return key
+    # 2) Same-minute consensus across posters.
+    for key, calls in groups.items():
+        if key[:4] == ck and len(key) > 4 and key[4] == minute:
+            return key
+    return (*ck, minute)
 
 
 def _status_id_from_url(url: str) -> str:
@@ -408,7 +432,8 @@ class Tracker:
                     if sig in seen:
                         continue
                     seen.add(sig)
-                    self.groups.setdefault(_row_key(c), []).append(c)
+                    key = _resolve_row_key(self.groups, c)
+                    self.groups.setdefault(key, []).append(c)
                     self.stats["calls"] += 1
                     self._remember_loaded_post(c.post_id)
                     n += 1
@@ -569,7 +594,8 @@ class Tracker:
                 for note in notes:
                     self._add_flag(note)
                 for c in calls:
-                    self.groups.setdefault(_row_key(c), []).append(c)
+                    key = _resolve_row_key(self.groups, c)
+                    self.groups.setdefault(key, []).append(c)
                     self.stats["calls"] += 1
                     self._log_call(c)
 
@@ -934,13 +960,22 @@ def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None
         m["url"] = own.url if own else ""
         m["avatar"] = avatars.get((m["handle"] or "").lstrip("@").lower(), "")
     latest = max(r["calls"], key=lambda x: x.posted_at or c.posted_at or datetime.min.replace(tzinfo=ET))
+    first_posted = min(
+        (x.posted_at for x in r["calls"] if x.posted_at),
+        default=c.posted_at,
+    )
     peak = r.get("peak")
     move = r.get("move")
     peak_pct = None
     if peak is not None and r["entry"]:
         peak_pct = round((peak - r["entry"]) / r["entry"] * 100, 1)
     day = today or datetime.now(ET).date()
+    bucket = _bucket_for(c, day)
+    # First callout on the list (all horizons / ticker kinds) — MM/DD HH:MM ET.
+    added = first_posted.astimezone(ET).strftime("%m/%d %H:%M") if first_posted else ""
     return dict(time=latest.posted_at.strftime("%H:%M") if latest.posted_at else "",
+                added=added,
+                added_sort=first_posted.astimezone(ET).strftime("%Y-%m-%d %H:%M") if first_posted else "",
                 ticker=c.ticker, type=c.opt_type, strike=c.strike,
                 expiry=_expiry_display(c), entry=r["entry"], opt="-" if not q else f"{fmt(q.last)}/{fmt(q.mid)}",
                 peak=None if peak is None else round(peak, 2),
@@ -950,7 +985,7 @@ def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None
                 posters=r.get("posters", len(r["handles"])), conf=sc.total, handles=r["handles"], marks=marks,
                 grade=grade, band=band, why=", ".join(sc.reasons),
                 flags=r["flags"], url=latest.url or c.url,
-                bucket=_bucket_for(c, day),
+                bucket=bucket,
                 expiry_iso=c.expiry.isoformat() if c.expiry else "")
 
 
