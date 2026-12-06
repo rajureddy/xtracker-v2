@@ -742,7 +742,7 @@ class Tracker:
     def _fetch_quotes(self, first, asof: datetime, und_now: dict):
         ticker = first.ticker
         if ticker not in und_now:
-            und_now[ticker] = self.md.underlying(ticker, asof)
+            und_now[ticker] = self.md.underlying(ticker, asof, first.expiry, first.strike)
         q = None if (first.expiry and first.expiry < asof.date()) else \
             self.md.option(first.ticker, first.expiry, first.opt_type, first.strike)
         return und_now[ticker], q

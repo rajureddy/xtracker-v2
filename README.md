@@ -40,7 +40,7 @@ Click a column header (Time, Ticker, Strike, Conf, TG, …) to sort. Click again
 | **Entry** | Premium from the **first** post on this contract that had an entry. | Parsed `$` / `@` / `at` style fill; later posters show their own entry next to their handle in **Poster(s)**. |
 | **Opt last/mid** | Live option mark + peak arrow. | Robinhood (or Yahoo) **last** / **mid** (mid = `(bid + ask) / 2`). Green **▲** when the mark is at today’s tracked peak; red **▼** when it has fallen below that peak. |
 | **Peak** | High-water option mark while tracking this contract today. | Max mid/last seen since the row started (restored from today’s scores CSV on restart). Shows `%` vs Entry when entry exists. |
-| **Undl** | Underlying last price. | Equity/index quote (Robinhood for stocks; Yahoo for index symbols like SPX/XSP). |
+| **Undl** | Underlying last price. | Robinhood mode: live stock quote, or for index symbols like SPX/XSP the spot implied by the Robinhood call/put at the posted strike. Yahoo mode: Yahoo 1-minute bars. |
 | **Dist %** | How far the strike is from the underlying. | `(strike − undl) / undl × 100`. Positive = strike above spot; negative = below. Used with side for ITM/OTM in **Why**. |
 | **#Post** | How many distinct posters agree on this contract. | Count of unique handles on the same ticker / strike / C\|P / expiry. |
 | **Conf** | Confidence 0–100 (not a predicted return). | Weighted score from market context + quote quality + consensus (see below). Color: ≥75 high, 50–74 mid, &lt;50 low. |
@@ -65,7 +65,17 @@ One row = one contract. Multiple posts from the same or different people on that
 | Consensus | 10 | More distinct posters on the same contract → higher. |
 | Poster credibility | 10 | From X profile age / followers when that metadata is present. |
 
-In Robinhood mode the underlying price is the live Robinhood quote. Session open/high/low come from that quote when Robinhood returns them, and VWAP, relative volume, and any missing open/high/low come from Yahoo 1-minute bars, so trend / reach / RVOL still run. Only when neither source has session data are those parts skipped and Conf rescaled from what remains. Index tickers (SPX, XSP, …) always use Yahoo bars for the underlying.
+In Robinhood mode (`--quotes robinhood`) Conf uses **only Robinhood data**; Yahoo is never called, because its quotes are about 15 minutes delayed.
+
+| Part | Robinhood mode |
+|---|---|
+| Moneyness | Live Robinhood stock price. For SPX/XSP/NDX/RUT, spot is derived from the Robinhood call and put at the posted strike (put-call parity), shown as `spot from C-P parity` in Why. VIX has no underlying. |
+| Trend | Price vs session open only (no VWAP source). Open comes from the Robinhood quote, or from the tracker's first snapshot if it was watching the ticker by 9:35 ET. Otherwise skipped. |
+| Reach | Day high/low from the Robinhood quote, or the tracker's own snapshots since the open. Otherwise skipped. |
+| Relative volume | Robinhood day volume vs Robinhood average volume, when the quote has both. Otherwise skipped. |
+| Option quality | Robinhood option quote (unchanged). |
+
+Skipped parts are dropped and Conf is rescaled from what remains. `--quotes yahoo` still uses Yahoo 1-minute bars for VWAP, open/high/low, and RVOL.
 
 A contract with **no live option quote** is capped at **60**, so missing data cannot push it into the high band. `Why` ends with `data n/7`, the number of parts that had data.
 
