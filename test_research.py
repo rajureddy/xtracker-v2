@@ -216,6 +216,13 @@ q = md.option("SPY", date(2026, 12, 11), "C", 735, post)
 check("at the open: cached Friday data dropped", u and u.price == 732.0 and u.open == 731.0, u)
 check("at the open: option re-quoted", q and q.last == 2.5, q)
 
+# 17. Reach shows in Why.
+u = rh_underlying({"price": 100.0, "open": 99.0, "high": 101.0, "low": 98.0}, None, NOW)
+sc = score_contract("C", 102, 1.0, u, None, 1, None, False)
+check("reach reason: call strike past day high", "strike 1.00% past day high" in sc.reasons, sc.reasons)
+sc = score_contract("P", 99, 1.0, u, None, 1, None, False)
+check("reach reason: put strike already reached", "day low reached strike" in sc.reasons, sc.reasons)
+
 # 9. Yahoo mode unchanged: VWAP/open trend and RVOL from bars.
 md = MarketData(ttl=0, source="yahoo")
 md._bars_for = lambda ticker, day: bars()

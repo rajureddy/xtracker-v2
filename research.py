@@ -509,6 +509,8 @@ def score_contract(opt_type: str, strike: float, entry: Optional[float], u: Opti
             gap = sign * (strike - extreme) / u.price * 100
             got["reach"] = W["reach"] * clamp(1 - max(gap, 0) / 1.5)
             avail["reach"] = W["reach"]
+            side = "high" if opt_type == "C" else "low"
+            why.append(f"day {side} reached strike" if gap <= 0 else f"strike {gap:.2f}% past day {side}")
         if u.rvol is not None:
             got["rvol"] = W["rvol"] * clamp(u.rvol / 2)
             avail["rvol"] = W["rvol"]

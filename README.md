@@ -59,7 +59,7 @@ One row = one contract. Multiple posts from the same or different people on that
 |---|---:|---|
 | Moneyness | 20 | Closer ITM / near ATM scores higher (tighter band for 0DTE). |
 | Trend | 20 | Spot vs VWAP and vs open, in the direction of the call/put. |
-| Reach | 10 | Strike vs day high (calls) or day low (puts). |
+| Reach | 10 | Strike vs day high (calls) or day low (puts). Why shows `day high reached strike` or `strike 0.40% past day high`. |
 | Relative volume | 10 | Intraday volume vs recent average (when available). |
 | Option quality | 20 | Bid/ask spread, liquidity (volume + OI), mark vs entry, high IV penalty. |
 | Consensus | 10 | More distinct posters on the same contract → higher. |
