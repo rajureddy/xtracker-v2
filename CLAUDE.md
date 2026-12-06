@@ -20,7 +20,7 @@ python test_parser.py                      # parser regression checks
 python robinhood_mcp.py                    # one-time OAuth login -> robinhood_token.json
 ```
 
-- `test_research.py` is an offline (no network) check of Robinhood-mode underlying data and the Conf trend/volume parts; run it the same way.
+- `test_research.py` is an offline (no network) check of Robinhood-mode underlying data (Robinhood only, no Yahoo; index spot from put-call parity) and the Conf trend/reach/volume parts; run it the same way.
 - There is no pytest suite, linter, or build step. `test_parser.py` is a plain script that prints `OK`/`BAD` per case and an `N/M passed` total; it does not exit non-zero on failure, so read the output. To "run one test", add or isolate a tuple in `CASES` (live calls), `NEG` (must be dropped entirely), or `FLAGGED` (must become a flagged note with a given reason). The test clock is fixed at `T = 2026-10-30 10:00 ET`, so relative expiries ("Monday", "0DTE") resolve against that date.
 - Do **not** pass `--fresh` for a normal start. It wipes today's `logs/calls_*.csv` and `flagged_*.csv`. By default the app reloads them on restart.
 - Load the extension from `extension/` via `chrome://extensions` → Load unpacked. It pushes to `http://127.0.0.1:8081/api/ingest`.

@@ -1,28 +1,33 @@
-"""Offline checks for Robinhood-mode underlying data and the Conf trend/volume parts.
+"""Offline checks for Robinhood-mode underlying data and the Conf trend/reach/volume parts.
 
 No network: Robinhood and yfinance are replaced with fakes. Prints OK/BAD per case.
   python test_research.py
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-import research
-from research import MarketData, Underlying, merge_underlying, score_contract
+from research import MarketData, OptQuote, parity_spot, rh_underlying, score_contract
 
 ET = ZoneInfo("America/New_York")
+OPEN = datetime(2026, 10, 30, 9, 31, tzinfo=ET)
 NOW = datetime(2026, 10, 30, 10, 30, tzinfo=ET)   # 60 minutes into the session
 
 
 class FakeRH:
-    def __init__(self, row):
+    def __init__(self, row=None, opts=None):
         self.row = row
+        self.opts = opts or {}
         self.calls = []
 
     def equity(self, sym):
-        self.calls.append(sym)
+        self.calls.append(("equity", sym))
         return self.row
+
+    def option(self, sym, expiry, opt_type, strike):
+        self.calls.append(("option", sym, opt_type))
+        return self.opts.get((sym, opt_type))
 
 
 def bars(n=60, start=100.0, step=0.05, vol=1000):
@@ -32,11 +37,14 @@ def bars(n=60, start=100.0, step=0.05, vol=1000):
                          "Close": close, "Volume": [vol] * n}, index=idx)
 
 
-def md_with(rh_row, df, avg=39000.0):
-    md = MarketData(source="robinhood")
-    md._rh = FakeRH(rh_row)
-    md._bars_for = lambda ticker, day: df
-    md._avg_volume = lambda ticker: avg
+def rh_md(row=None, opts=None):
+    md = MarketData(ttl=0, source="robinhood")
+    md._rh = FakeRH(row, opts)
+
+    def no_yahoo(*a, **k):
+        raise AssertionError("Yahoo called in Robinhood mode")
+    md._bars_for = no_yahoo
+    md._avg_volume = no_yahoo
     return md
 
 
@@ -44,61 +52,71 @@ results = []
 
 
 def check(name, cond, detail=""):
-    results.append(cond)
+    results.append(bool(cond))
     print(("OK  " if cond else "BAD ") + name + (f"  ({detail})" if detail and not cond else ""))
 
 
-# 1. Robinhood row with full session fields: RH open/high/low used, VWAP + RVOL from bars.
-md = md_with({"price": 105.0, "open": 101.0, "high": 106.0, "low": 99.5, "volume": 50000}, bars())
+# 1. Robinhood quote with open/high/low/volume/avg volume: all parts but VWAP run, no Yahoo.
+md = rh_md({"price": 105.0, "open": 101.0, "high": 106.0, "low": 99.5, "volume": 39000, "avg_volume": 39000})
 u = md.underlying("AAPL", NOW)
-check("RH price/open/high/low kept", u and (u.price, u.open, u.high, u.low) == (105.0, 101.0, 106.0, 99.5), u)
-check("VWAP from bars", u and u.vwap is not None and 100 < u.vwap < 104, u)
-check("RVOL from bars", u and u.rvol is not None and u.rvol > 0, u)
+check("RH open/high/low kept, VWAP None", u and (u.price, u.open, u.high, u.low, u.vwap) == (105.0, 101.0, 106.0, 99.5, None), u)
+check("RVOL from RH volume / avg volume", u and u.rvol and abs(u.rvol - 6.5) < 1e-6, u)
 sc = score_contract("C", 106, 1.0, u, None, 1, None, True)
 check("trend + reach + rvol scored", all(k in sc.parts for k in ("trend", "reach", "rvol")), sc.parts)
-check("with-trend for call above open/VWAP", sc.parts.get("trend") == 20, sc.parts)
+check("trend on open only, full credit for call above open", sc.parts.get("trend") == 20
+      and any("trend (open)" in r for r in sc.reasons), sc.reasons)
 
-# 2. Robinhood row with price only (today's real MCP shape): bars fill session data.
-md = md_with({"price": 105.0, "open": None, "high": None, "low": None, "volume": None}, bars())
+# 2. Price-only quote, first seen mid-day: trend/reach/rvol skipped, moneyness kept.
+md = rh_md({"price": 105.0})
 u = md.underlying("AAPL", NOW)
-check("price-only RH -> open/high/low from bars", u and u.price == 105.0 and u.open == 100.0
-      and u.high == 105.0 and u.low == 99.9, u)
+check("price-only mid-day -> no open/high/low", u and u.open is None and u.high is None and u.low is None, u)
+sc = score_contract("C", 106, 1.0, u, None, 1, None, True)
+check("price-only mid-day scores moneyness only", "moneyness" in sc.parts and not
+      any(k in sc.parts for k in ("trend", "reach", "rvol")), sc.parts)
+
+# 3. Price-only quote, watched since the open: open/high/low from our own snapshots.
+md = rh_md({"price": 100.0})
+md.underlying("AAPL", OPEN)
+for px, t in ((103.0, 10), (99.0, 20), (102.0, 59)):
+    md._rh.row = {"price": px}
+    u = md.underlying("AAPL", OPEN + timedelta(minutes=t))
+check("snapshots since open -> open 100, high 103, low 99", u and (u.open, u.high, u.low) == (100.0, 103.0, 99.0), u)
 sc = score_contract("P", 100, 1.0, u, None, 1, None, True)
-check("price-only RH still scores trend/rvol", "trend" in sc.parts and "rvol" in sc.parts, sc.parts)
-check("against-trend for put above open/VWAP", sc.parts.get("trend") == 0, sc.parts)
+check("snapshot session scores trend + reach", "trend" in sc.parts and "reach" in sc.parts, sc.parts)
 
-# 3. Live RH price above bar high: high stretches to the live price.
-md = md_with({"price": 110.0}, bars())
-u = md.underlying("AAPL", NOW)
+# 4. Live price beyond RH high stretches the high.
+u = rh_underlying({"price": 110.0, "open": 101.0, "high": 106.0, "low": 99.5}, None, NOW)
 check("high includes live price", u and u.high == 110.0, u)
 
-# 4. No bars (Yahoo down) but RH has OHL + volume: trend from open only, RVOL from RH volume.
-u = merge_underlying({"price": 105.0, "open": 101.0, "high": 106.0, "low": 99.5, "volume": 39000},
-                     None, avg_daily=39000.0, now=NOW)
-check("no bars: vwap None, rvol from RH volume", u and u.vwap is None and u.rvol and abs(u.rvol - 6.5) < 1e-6, u)
-sc = score_contract("C", 106, 1.0, u, None, 1, None, True)
-check("no bars: trend scored on open only", sc.parts.get("trend") == 20 and any("trend (open)" in r for r in sc.reasons),
-      sc.reasons)
+# 5. Put-call parity math (0DTE: S = K + C - P).
+s = parity_spot(OptQuote(None, 12.0, 12.4, 0, 0, None), OptQuote(None, 4.8, 5.2, 0, 0, None), 7000, 0)
+check("parity spot 0DTE", s and abs(s - 7007.2) < 1e-9, s)
 
-# 5. Quote only, nothing else: old behaviour (trend/reach/rvol skipped).
-u = merge_underlying({"price": 105.0}, None)
-sc = score_contract("C", 106, 1.0, u, None, 1, None, True)
-check("quote-only still skips trend", "trend" not in sc.parts and "moneyness" in sc.parts, sc.parts)
+# 6. SPX in Robinhood mode: spot from SPXW call/put at the posted strike, no equity call, no Yahoo.
+opts = {("SPXW", "C"): {"last": 12.2, "bid": 12.0, "ask": 12.4, "volume": 0, "oi": 0, "iv": None},
+        ("SPXW", "P"): {"last": 5.0, "bid": 4.8, "ask": 5.2, "volume": 0, "oi": 0, "iv": None}}
+md = rh_md(opts=opts)
+u = md.underlying("SPX", NOW, date(2026, 10, 30), 7000)
+check("SPX spot from parity", u and abs(u.price - 7007.2) < 1e-6 and u.note, u)
+check("SPX never asks RH for an equity quote", not any(c[0] == "equity" for c in md._rh.calls), md._rh.calls)
+sc = score_contract("C", 7000, 10.0, u, None, 1, None, True)
+check("SPX moneyness scored, parity noted", "moneyness" in sc.parts and "spot from C-P parity" in sc.reasons, sc.reasons)
 
-# 6. Index ticker in Robinhood mode: never asks Robinhood for the underlying, uses bars.
-md = md_with({"price": 1.0}, bars(start=7000, step=1))
-u = md.underlying("SPX", NOW)
-check("SPX uses Yahoo bars, not RH", u and u.price == 7059 and md._rh.calls == [], (u, md._rh.calls))
+# 7. Index without both legs, or VIX: no underlying rather than a guess.
+md = rh_md(opts={("SPXW", "C"): opts[("SPXW", "C")]})
+check("SPX missing put -> None", md.underlying("SPX", NOW, date(2026, 10, 30), 7000) is None)
+check("VIX -> None", rh_md(opts=opts).underlying("VIX", NOW, date(2026, 10, 30), 20) is None)
 
-# 7. RH failure falls back to bars.
-md = md_with(None, bars())
+# 8. RH down -> None (no Yahoo fallback).
+check("RH down -> None", rh_md(None).underlying("AAPL", NOW) is None)
+
+# 9. Yahoo mode unchanged: VWAP/open trend and RVOL from bars.
+md = MarketData(ttl=0, source="yahoo")
+md._bars_for = lambda ticker, day: bars()
+md._avg_volume = lambda ticker: 39000.0
 u = md.underlying("AAPL", NOW)
-check("RH down -> bars underlying", u and abs(u.price - 102.95) < 1e-6, u)
-
-# 8. Yahoo mode untouched.
-md = md_with({"price": 1.0}, bars())
-md.source = "yahoo"
-u = md.underlying("AAPL", NOW)
-check("yahoo mode ignores RH", u and md._rh.calls == [] and u.open == 100.0, u)
+sc = score_contract("C", 104, 1.0, u, None, 1, None, True)
+check("yahoo mode: VWAP + open + RVOL", u and u.vwap and u.open == 100.0 and u.rvol
+      and any("trend (VWAP/open)" in r for r in sc.reasons), (u, sc.reasons))
 
 print(f"{sum(results)}/{len(results)} passed")
