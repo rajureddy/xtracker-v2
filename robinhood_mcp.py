@@ -30,7 +30,13 @@ AUTH_URL = "https://robinhood.com/oauth"
 REDIRECT = os.environ.get("RH_REDIRECT_URI", "http://127.0.0.1:8766/callback")
 CLIENT_FILE = HERE / "robinhood_client.json"
 TOKEN_FILE = Path(os.environ.get("RH_TOKEN_FILE") or HERE / "robinhood_token.json")
-READ_TOOLS = {"get_option_instruments", "get_option_quotes", "get_equity_quotes"}
+# Read-only market-data tools only. Never add place_*/review_*/cancel_*/exercise_* or account tools.
+READ_TOOLS = {
+    "get_option_instruments", "get_option_quotes", "get_equity_quotes",
+    "get_equity_fundamentals",          # day open/high/low/volume/average volume
+    "get_equity_technical_indicators",  # session VWAP
+    "get_indexes", "get_index_quotes", "get_index_historicals",  # SPX/NDX/... spot + day bars
+}
 
 
 class RobinhoodError(Exception):
@@ -195,6 +201,89 @@ class Client:
                 "avg_volume": _num(row, "average_volume", "average_volume_30_days", "avg_volume"),
             }
         return None
+
+    def fundamentals(self, symbols: list[str]) -> dict[str, dict]:
+        """Day open/high/low/volume/average volume per symbol (latest session; see market_date)."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(symbols), 20):
+            chunk = [s.upper() for s in symbols[i:i + 20]]
+            data = self.call("get_equity_fundamentals", {"symbols": chunk})
+            rows = [r for r in _walk(data) if _num(r, "open", "open_price") is not None]
+            for n, row in enumerate(rows):
+                sym = str(row.get("symbol") or "").upper() or (chunk[n] if len(rows) == len(chunk) else "")
+                if not sym or sym in out:
+                    continue
+                out[sym] = {
+                    "open": _num(row, "open", "open_price"),
+                    "high": _num(row, "high", "high_price"),
+                    "low": _num(row, "low", "low_price"),
+                    "volume": _num(row, "volume"),
+                    "avg_volume": _num(row, "average_volume_30_days", "average_volume"),
+                    "market_date": str(row.get("market_date") or "")[:10],
+                }
+        return out
+
+    def vwap(self, symbols: list[str], start_time: str) -> dict[str, float]:
+        """Latest session VWAP (5-minute bars from start_time, ISO UTC) per symbol."""
+        out: dict[str, float] = {}
+        for i in range(0, len(symbols), 10):
+            chunk = [s.upper() for s in symbols[i:i + 10]]
+            data = self.call("get_equity_technical_indicators", {
+                "symbols": chunk, "type": "vwap", "interval": "5minute",
+                "start_time": start_time, "output": "latest",
+            })
+            for row in _walk(data):
+                sym = str(row.get("symbol") or "").upper()
+                if sym not in chunk or sym in out:
+                    continue
+                vals = [_num(r, "value") for r in _walk(row) if _num(r, "value") is not None]
+                if vals:
+                    out[sym] = vals[-1]
+            if len(chunk) == 1 and not out.get(chunk[0]):
+                vals = [_num(r, "value") for r in _walk(data) if _num(r, "value") is not None]
+                if vals:
+                    out[chunk[0]] = vals[-1]
+        return out
+
+    def index_id(self, symbol: str) -> str | None:
+        ids = getattr(self, "_index_ids", None)
+        if ids is None:
+            ids = self._index_ids = {}
+            for row in _walk(self.call("get_indexes", {})):
+                sym = str(row.get("symbol") or "").upper()
+                iid = row.get("id") or row.get("instrument_id")
+                if sym and iid:
+                    ids.setdefault(sym, iid)
+        return ids.get(symbol.upper())
+
+    def index_quote(self, symbol: str) -> float | None:
+        iid = self.index_id(symbol)
+        if not iid:
+            return None
+        for row in _walk(self.call("get_index_quotes", {"instrument_ids": [iid]})):
+            v = _num(row, "value", "last_value", "price")
+            if v is not None:
+                return v
+        return None
+
+    def index_session(self, symbol: str, start_time: str) -> dict | None:
+        """Open/high/low of the index from 5-minute bars since start_time (ISO UTC)."""
+        iid = self.index_id(symbol)
+        if not iid:
+            return None
+        data = self.call("get_index_historicals", {
+            "instrument_ids": [iid], "interval": "5minute", "start_time": start_time,
+        })
+        bars = [r for r in _walk(data) if _num(r, "open_value", "open_price") is not None]
+        bars.sort(key=lambda r: str(r.get("begins_at") or ""))
+        if not bars:
+            return None
+        return {
+            "open": _num(bars[0], "open_value", "open_price"),
+            "high": max(_num(b, "high_value", "high_price") or 0 for b in bars),
+            "low": min(_num(b, "low_value", "low_price") or float("inf") for b in bars),
+            "market_date": str(bars[0].get("begins_at") or "")[:10],
+        }
 
     def option(self, symbol: str, expiry: str, opt_type: str, strike: float) -> dict | None:
         side = "call" if opt_type == "C" else "put"

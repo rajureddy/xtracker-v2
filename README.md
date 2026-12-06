@@ -69,11 +69,13 @@ In Robinhood mode (`--quotes robinhood`) Conf uses **only Robinhood data**; Yaho
 
 | Part | Robinhood mode |
 |---|---|
-| Moneyness | Live Robinhood stock price. For SPX/XSP/NDX/RUT, spot is derived from the Robinhood call and put at the posted strike (put-call parity), shown as `spot from C-P parity` in Why. VIX has no underlying. |
-| Trend | Price vs session open only (no VWAP source). Open comes from the Robinhood quote, or from the tracker's first snapshot if it was watching the ticker by 9:35 ET. Otherwise skipped. |
-| Reach | Day high/low from the Robinhood quote, or the tracker's own snapshots since the open. Otherwise skipped. |
-| Relative volume | Robinhood day volume vs Robinhood average volume, when the quote has both. Otherwise skipped. |
+| Moneyness | Live stock price (`get_equity_quotes`). Index spot from `get_index_quotes` (XSP = SPX / 10); if that fails, from the call/put at the posted strike by put-call parity (`spot from C-P parity` in Why). |
+| Trend | Price vs session VWAP (`get_equity_technical_indicators`) and vs day open (`get_equity_fundamentals`). Indexes have no VWAP, so open only. |
+| Reach | Day high/low from `get_equity_fundamentals`, or for indexes from `get_index_historicals` 5-minute bars. |
+| Relative volume | Day volume vs 30-day average volume, both from `get_equity_fundamentals`, pro-rated by minutes into the session. Indexes have no volume, so it is skipped. |
 | Option quality | Robinhood option quote (unchanged). |
+
+Session data is used only when its `market_date` is the latest session (today after 9:30 ET, else the prior weekday), so on weekends and before the open it describes the prior session. If session data is missing, the tracker's own price snapshots stand in for open/high/low when it has watched the ticker since 9:35 ET. All of these are read-only market-data tools in `READ_TOOLS`.
 
 Skipped parts are dropped and Conf is rescaled from what remains. `--quotes yahoo` still uses Yahoo 1-minute bars for VWAP, open/high/low, and RVOL.
 
