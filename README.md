@@ -65,7 +65,7 @@ One row = one contract. Multiple posts from the same or different people on that
 | Consensus | 10 | More distinct posters on the same contract → higher. |
 | Poster credibility | 10 | From X profile age / followers when that metadata is present. |
 
-Robinhood quote-only underlyings often lack VWAP/open/high/low, so trend / reach / RVOL may be skipped and Conf is rescaled from what remains.
+In Robinhood mode the underlying price is the live Robinhood quote. Session open/high/low come from that quote when Robinhood returns them, and VWAP, relative volume, and any missing open/high/low come from Yahoo 1-minute bars, so trend / reach / RVOL still run. Only when neither source has session data are those parts skipped and Conf rescaled from what remains. Index tickers (SPX, XSP, …) always use Yahoo bars for the underlying.
 
 A contract with **no live option quote** is capped at **60**, so missing data cannot push it into the high band. `Why` ends with `data n/7`, the number of parts that had data.
 

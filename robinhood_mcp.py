@@ -184,11 +184,14 @@ class Client:
             last = _num(row, "last_trade_price", "last_price", "last", "mark_price", "adjusted_mark_price")
             if last is None:
                 continue
+            # Session fields are None when the quote lacks them; research.py fills them
+            # from 1-minute bars. Previous close is not today's open, so it is not used.
             return {
                 "price": last,
-                "open": _num(row, "open_price", "open") or _num(row, "adjusted_previous_close", "previous_close", "prev_close"),
-                "high": _num(row, "high_price", "high") or last,
-                "low": _num(row, "low_price", "low") or last,
+                "open": _num(row, "open_price", "open"),
+                "high": _num(row, "high_price", "high"),
+                "low": _num(row, "low_price", "low"),
+                "volume": _num(row, "volume"),
             }
         return None
 
