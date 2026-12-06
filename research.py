@@ -1,11 +1,13 @@
 """Market-data research + 0-100 confidence score for a grouped contract.
 
-Data: source='robinhood' uses only Robinhood MCP quotes (no Yahoo, which is ~15 min delayed).
-  Stocks: live price; open/high/low/volume from the quote when present, otherwise open/high/low
-  from the tracker's own Robinhood snapshots when it has watched the ticker since the open.
-  VWAP is never available, so trend uses open only. RVOL needs Robinhood volume + average volume.
-  Indexes (SPX, XSP, ...): spot derived from Robinhood option quotes by put-call parity at the
-  posted strike. source='yahoo' uses yfinance 1-minute bars for everything.
+Data: source='robinhood' uses only Robinhood MCP read-only market data (no Yahoo, ~15 min delayed).
+  Stocks: live price from get_equity_quotes; day open/high/low/volume/average volume from
+  get_equity_fundamentals; session VWAP from get_equity_technical_indicators. Session fields are
+  used only when they belong to the latest session (market_date), else the tracker's own price
+  snapshots since the open stand in for open/high/low.
+  Indexes (SPX, NDX, VIX, RUT): spot from get_index_quotes, open/high/low from get_index_historicals
+  5-minute bars; XSP = SPX / 10. If the index quote fails, spot falls back to put-call parity at
+  the posted strike. source='yahoo' uses yfinance 1-minute bars for everything.
 Weights (sum 100) -- see README "Confidence score":
   moneyness 20 | trend vs VWAP/open 20 | strike reach vs day high/low 10 | relative volume 10
   option quality (spread/liquidity/price vs entry) 20 | consensus (# posters) 10 | poster credibility 10
@@ -92,6 +94,33 @@ def _session_minutes(now: datetime) -> int:
     return int((et.hour * 60 + et.minute) - (9 * 60 + 30))
 
 
+def last_session(asof: datetime):
+    """Date of the latest regular session that has started (weekends/pre-open -> prior weekday).
+    Exchange holidays are not modelled."""
+    et = _et(asof)
+    d = et.date()
+    if d.weekday() < 5 and _session_minutes(asof) >= 0:
+        return d
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def session_start_utc(d) -> str:
+    """9:30 ET on date d as an ISO UTC timestamp, for Robinhood historicals/indicators."""
+    _et(datetime.now(timezone.utc))
+    start = datetime(d.year, d.month, d.day, 9, 30, tzinfo=ET_TZ).astimezone(timezone.utc)
+    return start.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def minutes_into_session(asof: datetime) -> int:
+    """Minutes into the latest session; a finished prior session counts as the full 390."""
+    if last_session(asof) != _et(asof).date():
+        return 390
+    return _session_minutes(asof)
+
+
 # A ticker first seen by this many minutes after 9:30 ET counts as "watched since the open",
 # so its first Robinhood snapshot stands in for the open and later snapshots track high/low.
 OPEN_GRACE_MIN = 5
@@ -131,8 +160,8 @@ def rh_underlying(row: Optional[dict], seen: Optional[dict], asof: datetime) -> 
     lo = min(lows + [px]) if lows else None
     rvol = None
     if row.get("volume") and row.get("avg_volume"):
-        rvol = relative_volume(float(row["volume"]), float(row["avg_volume"]), _session_minutes(asof))
-    return Underlying(px, op, hi, lo, None, rvol)
+        rvol = relative_volume(float(row["volume"]), float(row["avg_volume"]), minutes_into_session(asof))
+    return Underlying(px, op, hi, lo, row.get("vwap"), rvol)
 
 
 def parity_spot(call: Optional["OptQuote"], put: Optional["OptQuote"], strike: float, years: float) -> Optional[float]:
@@ -159,6 +188,8 @@ class MarketData:
         self._rh_opt: Dict[tuple, tuple] = {}
         self._opt_err: Dict[tuple, str] = {}
         self._session = SessionTracker()
+        self._rh_fund: Dict[str, tuple] = {}
+        self._rh_vwap: Dict[str, tuple] = {}
 
     def _bars_for(self, ticker: str, day):
         sym = YF_SYMBOL.get(ticker, ticker)
@@ -194,6 +225,51 @@ class MarketData:
             self._rh = Client()
         return self._rh
 
+    def prefetch(self, tickers, asof: datetime):
+        """Batch the Robinhood session-data calls (fundamentals: 20 symbols/call, VWAP: 10/call)
+        for the stock tickers about to be scored, so each ticker doesn't cost its own calls."""
+        if self.source != "robinhood":
+            return
+        now = time.time()
+        stale = sorted({t for t in tickers if t not in YF_SYMBOL
+                        and not (t in self._rh_fund and now - self._rh_fund[t][0] < self.ttl)})
+        if stale:
+            self._fetch_session(stale, asof)
+
+    def _fetch_session(self, symbols, asof: datetime):
+        sess = last_session(asof)
+        now = time.time()
+        try:
+            fund = self._robinhood().fundamentals(list(symbols))
+        except Exception as e:
+            self.note = str(e)
+            fund = {}
+        for sym in symbols:
+            f = fund.get(sym.upper())
+            # Before the open (or on a holiday) fundamentals still describe an older session.
+            ok = bool(f) and f.get("market_date") == sess.isoformat()
+            self._rh_fund[sym] = (now, f if ok else None)
+        fresh = [sym for sym in symbols if self._rh_fund[sym][1]]
+        vw = {}
+        if fresh:
+            try:
+                vw = self._robinhood().vwap(fresh, session_start_utc(sess))
+            except Exception as e:
+                self.note = str(e)
+        for sym in symbols:
+            self._rh_vwap[sym] = (now, vw.get(sym.upper()))
+
+    def _session_fields(self, ticker: str, asof: datetime) -> dict:
+        hit = self._rh_fund.get(ticker)
+        if not hit or time.time() - hit[0] >= self.ttl:
+            self._fetch_session([ticker], asof)
+            hit = self._rh_fund[ticker]
+        out = dict(hit[1] or {})
+        vw = self._rh_vwap.get(ticker)
+        if vw and vw[1]:
+            out["vwap"] = vw[1]
+        return out
+
     def _rh_underlying(self, ticker: str, asof: datetime) -> Optional[Underlying]:
         hit = self._rh_eq.get(ticker)
         if hit and time.time() - hit[0] < self.ttl:
@@ -203,13 +279,49 @@ class MarketData:
         except Exception as e:
             self.note = str(e)
             row = None
-        seen = self._session.update(ticker, float(row["price"]), asof) if row and row.get("price") else None
-        u = rh_underlying(row, seen, asof)
+        u = None
+        if row and row.get("price"):
+            row = dict(row)
+            for k, v in self._session_fields(ticker, asof).items():
+                if row.get(k) is None and v is not None:
+                    row[k] = v
+            seen = self._session.update(ticker, float(row["price"]), asof)
+            u = rh_underlying(row, seen, asof)
+        self._rh_eq[ticker] = (time.time(), u)
+        return u
+
+    def _rh_index(self, ticker: str, asof: datetime) -> Optional[Underlying]:
+        """Index spot from get_index_quotes plus open/high/low from 5-minute index bars.
+        XSP has no Robinhood index of its own; it is SPX / 10."""
+        hit = self._rh_eq.get(ticker)
+        if hit and time.time() - hit[0] < self.ttl:
+            return hit[1]
+        sym, scale = ("SPX", 0.1) if ticker == "XSP" else (ticker, 1.0)
+        sess = last_session(asof)
+        u = None
+        try:
+            rh = self._robinhood()
+            px = rh.index_quote(sym)
+            bars = rh.index_session(sym, session_start_utc(sess)) if px else None
+        except Exception as e:
+            self.note = str(e)
+            px, bars = None, None
+        if px:
+            row = {"price": px * scale}
+            if bars and bars.get("market_date") == sess.isoformat():
+                for k in ("open", "high", "low"):
+                    if bars.get(k) is not None:
+                        row[k] = bars[k] * scale
+            seen = self._session.update(ticker, row["price"], asof)
+            u = rh_underlying(row, seen, asof)
         self._rh_eq[ticker] = (time.time(), u)
         return u
 
     def _rh_index_underlying(self, ticker: str, asof: datetime, expiry, strike) -> Optional[Underlying]:
-        """Robinhood has no index quote, so derive spot from the call and put at the posted strike."""
+        u = self._rh_index(ticker, asof)
+        if u:
+            return u
+        # Fallback when the index quote fails: spot implied by the call and put at the posted strike.
         if ticker == "VIX" or expiry is None or strike is None:
             return None   # VIX options price off futures, not spot
         key = (ticker, expiry.isoformat(), strike)

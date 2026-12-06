@@ -832,6 +832,8 @@ class Tracker:
         if on_progress and fetch_keys:
             on_progress()
         und_now: dict = {}
+        if fetch_keys and hasattr(self.md, "prefetch"):
+            self.md.prefetch([calls_by[k][0].ticker for k in fetch_keys], asof)
         for key in fetch_keys:
             calls = calls_by[key]
             u, q = self._fetch_quotes(calls[0], asof, und_now)

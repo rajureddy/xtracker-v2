@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from research import MarketData, OptQuote, parity_spot, rh_underlying, score_contract
+from research import (MarketData, OptQuote, last_session, minutes_into_session, parity_spot,
+                      rh_underlying, score_contract, session_start_utc)
 
 ET = ZoneInfo("America/New_York")
 OPEN = datetime(2026, 10, 30, 9, 31, tzinfo=ET)
@@ -16,10 +17,30 @@ NOW = datetime(2026, 10, 30, 10, 30, tzinfo=ET)   # 60 minutes into the session
 
 
 class FakeRH:
-    def __init__(self, row=None, opts=None):
+    def __init__(self, row=None, opts=None, fund=None, vw=None, idx=None, idx_bars=None):
         self.row = row
         self.opts = opts or {}
+        self.fund = fund or {}
+        self.vw = vw or {}
+        self.idx = idx or {}
+        self.idx_bars = idx_bars or {}
         self.calls = []
+
+    def fundamentals(self, symbols):
+        self.calls.append(("fundamentals", tuple(symbols)))
+        return {s: self.fund[s] for s in symbols if s in self.fund}
+
+    def vwap(self, symbols, start):
+        self.calls.append(("vwap", tuple(symbols), start))
+        return {s: self.vw[s] for s in symbols if s in self.vw}
+
+    def index_quote(self, sym):
+        self.calls.append(("index_quote", sym))
+        return self.idx.get(sym)
+
+    def index_session(self, sym, start):
+        self.calls.append(("index_session", sym, start))
+        return self.idx_bars.get(sym)
 
     def equity(self, sym):
         self.calls.append(("equity", sym))
@@ -37,9 +58,9 @@ def bars(n=60, start=100.0, step=0.05, vol=1000):
                          "Close": close, "Volume": [vol] * n}, index=idx)
 
 
-def rh_md(row=None, opts=None):
+def rh_md(row=None, opts=None, **kw):
     md = MarketData(ttl=0, source="robinhood")
-    md._rh = FakeRH(row, opts)
+    md._rh = FakeRH(row, opts, **kw)
 
     def no_yahoo(*a, **k):
         raise AssertionError("Yahoo called in Robinhood mode")
@@ -109,6 +130,54 @@ check("VIX -> None", rh_md(opts=opts).underlying("VIX", NOW, date(2026, 10, 30),
 
 # 8. RH down -> None (no Yahoo fallback).
 check("RH down -> None", rh_md(None).underlying("AAPL", NOW) is None)
+
+# 10. Fundamentals + VWAP fill a price-only quote (the real get_equity_quotes shape).
+FUND = {"SPY": {"open": 734.19, "high": 736.20, "low": 725.665, "volume": 27_000_000,
+                "avg_volume": 62_400_000, "market_date": "2026-10-30"}}
+md = rh_md({"price": 730.0}, fund=FUND, vw={"SPY": 729.73})
+md.ttl = 60
+md.prefetch(["SPY", "SPY", "SPX"], NOW)
+u = md.underlying("SPY", NOW)
+check("fundamentals -> open/high/low", u and (u.open, u.high, u.low) == (734.19, 736.20, 725.665), u)
+check("VWAP from technical indicators", u and u.vwap == 729.73, u)
+check("RVOL from fundamentals volume", u and u.rvol and abs(u.rvol - 27e6 / (62.4e6 * 60 / 390)) < 1e-9, u)
+check("prefetch batches stocks only, one call", [c for c in md._rh.calls if c[0] == "fundamentals"] == [("fundamentals", ("SPY",))],
+      md._rh.calls)
+check("VWAP starts at 9:30 ET", ("vwap", ("SPY",), "2026-10-30T13:30:00Z") in md._rh.calls, md._rh.calls)
+sc = score_contract("P", 728, 3.0, u, None, 1, None, False)
+check("all market parts scored", all(k in sc.parts for k in ("moneyness", "trend", "reach", "rvol"))
+      and any("trend (VWAP/open)" in r for r in sc.reasons), sc.reasons)
+
+# 11. Stale fundamentals (older market_date) are ignored during a live session.
+stale = {"SPY": dict(FUND["SPY"], market_date="2026-10-29")}
+md = rh_md({"price": 730.0}, fund=stale, vw={"SPY": 729.73})
+u = md.underlying("SPY", NOW)
+check("stale market_date -> no open/high/low/vwap", u and u.open is None and u.high is None and u.vwap is None, u)
+
+# 12. Weekend / pre-open: latest session is the prior weekday, full-day RVOL.
+SAT = datetime(2026, 12, 5, 19, 58, tzinfo=ET)
+MON_PRE = datetime(2026, 12, 7, 8, 0, tzinfo=ET)
+check("Saturday -> Friday session", last_session(SAT) == date(2026, 12, 4))
+check("Monday pre-open -> Friday session", last_session(MON_PRE) == date(2026, 12, 4))
+check("finished session counts 390 minutes", minutes_into_session(SAT) == 390 and minutes_into_session(MON_PRE) == 390)
+check("session start in winter is 14:30Z", session_start_utc(date(2026, 12, 4)) == "2026-12-04T14:30:00Z")
+fri = {"SPY": dict(FUND["SPY"], market_date="2026-12-04", volume=54_081_116, avg_volume=62_168_072)}
+md = rh_md({"price": 728.08}, fund=fri)
+u = md.underlying("SPY", SAT)
+check("weekend uses Friday fundamentals", u and u.open == 734.19 and u.rvol and abs(u.rvol - 54_081_116 / 62_168_072) < 1e-9, u)
+
+# 13. Index quote + index bars; XSP = SPX / 10; no option calls needed.
+bars_spx = {"SPX": {"open": 7351.69, "high": 7372.14, "low": 7290.0, "market_date": "2026-12-04"}}
+md = rh_md(idx={"SPX": 7297.07}, idx_bars=bars_spx)
+u = md.underlying("SPX", SAT, date(2026, 12, 7), 7300)
+check("SPX from index quote + bars", u and (u.price, u.open, u.high, u.low) == (7297.07, 7351.69, 7372.14, 7290.0)
+      and not u.note, u)
+check("SPX index path makes no option calls", not any(c[0] == "option" for c in md._rh.calls), md._rh.calls)
+u = md.underlying("XSP", SAT, date(2026, 12, 7), 730)
+check("XSP = SPX / 10", u and abs(u.price - 729.707) < 1e-9 and abs(u.open - 735.169) < 1e-9, u)
+md = rh_md(idx={"VIX": 17.2})
+u = md.underlying("VIX", SAT, date(2026, 12, 16), 20)
+check("VIX spot from index quote", u and u.price == 17.2, u)
 
 # 9. Yahoo mode unchanged: VWAP/open trend and RVOL from bars.
 md = MarketData(ttl=0, source="yahoo")
