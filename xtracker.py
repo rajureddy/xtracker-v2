@@ -29,7 +29,7 @@ from rich.table import Table
 from rich.text import Text
 
 from parser import FlaggedNote, OptionCall, analyze_post, _is_prior_gain
-from research import MarketData, poster_cred, score_contract
+from research import MarketData, poster_cred, prior_session, score_contract
 
 ET = ZoneInfo("America/New_York")
 API = "https://api.x.com/2"
@@ -716,12 +716,17 @@ class Tracker:
     def _score_row(self, calls, asof: datetime, u, q, with_quotes: bool):
         first, handles, entry, cred, base_flags, sig = self._contract_inputs(calls, asof)
         posters = sig[-1]  # distinct posters on the whole contract, not just this row
-        sc = score_contract(first.opt_type, first.strike, entry, u, q, posters, cred, first.expiry == asof.date())
+        # Before 9:30 ET (and on weekends) quotes are the last session's close, not live.
+        prior = prior_session(asof) if with_quotes else None
+        sc = score_contract(first.opt_type, first.strike, entry, u, q, posters, cred, first.expiry == asof.date(),
+                            prior=prior)
         if with_quotes and self.md.source == "robinhood" and q is None and first.expiry and first.expiry >= asof.date():
             note = self.md.option_error(first.ticker, first.expiry, first.opt_type, first.strike)
             if note:
                 sc.reasons.append(note)
         flags = list(base_flags)
+        if prior is not None:
+            flags.append("prior-close")
         if u and abs(first.strike - u.price) / u.price > 0.5:
             flags.append("strike-far")
             sc.total = min(sc.total, 10)
@@ -730,7 +735,10 @@ class Tracker:
         mark = peak = None
         move = None
         rkey = _row_key(first)
-        if with_quotes:
+        if with_quotes and prior is not None:
+            # Show the prior close, but it is not a new print: no peak update, no up/down arrow.
+            mark, peak = self._opt_mark(q), self._peaks.get(rkey)
+        elif with_quotes:
             mark, peak, move = self._note_mark(rkey, q, entry)
         elif rkey in self._peaks:
             peak = self._peaks[rkey]
@@ -744,7 +752,7 @@ class Tracker:
         if ticker not in und_now:
             und_now[ticker] = self.md.underlying(ticker, asof, first.expiry, first.strike)
         q = None if (first.expiry and first.expiry < asof.date()) else \
-            self.md.option(first.ticker, first.expiry, first.opt_type, first.strike)
+            self.md.option(first.ticker, first.expiry, first.opt_type, first.strike, asof)
         return und_now[ticker], q
 
     def _load_peaks(self):
@@ -797,10 +805,13 @@ class Tracker:
         by_key: dict = {}
         fetch_keys = []
         now_ts = time.time()
+        prior = prior_session(asof)
         for key, calls in items:
             _first, _handles, _entry, _cred, _flags, sig = self._contract_inputs(calls, asof)
             hit = self._quotes.get(key)
-            fresh = bool(with_quotes and hit and now_ts - hit["at"] < self.quote_ttl)
+            # A quote taken before the open is never reused after it (and vice versa).
+            fresh = bool(with_quotes and hit and now_ts - hit["at"] < self.quote_ttl
+                         and hit.get("prior") == prior)
             if fresh:
                 self.quotes_cached += 1
                 if hit.get("sig") == sig and hit.get("row"):
@@ -810,7 +821,7 @@ class Tracker:
                     by_key[key] = row
                     continue
                 row, sig = self._score_row(calls, asof, hit["u"], hit["q"], True)
-                self._quotes[key] = dict(hit, sig=sig, row=row)
+                self._quotes[key] = dict(hit, sig=sig, row=row, prior=prior)
                 by_key[key] = row
                 continue
             if not with_quotes:
@@ -838,7 +849,7 @@ class Tracker:
             calls = calls_by[key]
             u, q = self._fetch_quotes(calls[0], asof, und_now)
             row, sig = self._score_row(calls, asof, u, q, True)
-            self._quotes[key] = {"at": time.time(), "u": u, "q": q, "sig": sig, "row": row}
+            self._quotes[key] = {"at": time.time(), "u": u, "q": q, "sig": sig, "row": row, "prior": prior}
             by_key[key] = row
             self.quotes_fetched += 1
             self._set_rows(by_key, items)
@@ -1028,7 +1039,14 @@ def flag_view(n, avatars: dict[str, str] | None = None):
                 text=n.text.replace("\n", " "), url=n.url)
 
 
+def _prior_note(asof) -> str:
+    """Banner for runs before the open / on weekends, when every quote is the last session's close."""
+    prior = prior_session(asof)
+    return f"PRE-OPEN: quotes and Conf are {prior:%a %m/%d} close, not live · " if prior else ""
+
+
 def web_payload(tr, asof, status=""):
+    status = _prior_note(asof) + status
     avatars = _avatar_by_handle(getattr(tr, "users", {}) or {})
     today = asof.date()
     rows = [row_view(r, avatars, today) for r in tr.rows]
@@ -1046,7 +1064,7 @@ def web_payload(tr, asof, status=""):
 
 def build_table(tr: Tracker, asof: datetime, title_extra="", limit=40):
     n_c = sum(r["first"].opt_type == "C" for r in tr.rows)
-    t = Table(title=f"X OPTIONS SIGNALS v2  |  as of {asof:%a %b %d %H:%M} ET  {title_extra}",
+    t = Table(title=f"{_prior_note(asof)}X OPTIONS SIGNALS v2  |  as of {asof:%a %b %d %H:%M} ET  {title_extra}",
               caption=f"{tr.stats['posts']} posts read, {tr.stats['calls']} option calls, {len(tr.rows)} contracts "
                       f"([green]{n_c} calls[/green] / [red]{len(tr.rows) - n_c} puts[/red])  |  "
                       + ("Robinhood live quotes  |  " if getattr(tr.md, "source", "") == "robinhood"

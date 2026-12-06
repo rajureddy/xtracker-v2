@@ -107,6 +107,14 @@ def last_session(asof: datetime):
     return d
 
 
+def prior_session(asof: datetime):
+    """The finished session that quotes describe when today's regular session has not started
+    (weekday pre-open, weekend), else None. Before 9:30 ET Robinhood still serves the last
+    session's prices, so they must not be read as live."""
+    sess = last_session(asof)
+    return sess if sess != _et(asof).date() else None
+
+
 def session_start_utc(d) -> str:
     """9:30 ET on date d as an ISO UTC timestamp, for Robinhood historicals/indicators."""
     _et(datetime.now(timezone.utc))
@@ -134,7 +142,11 @@ class SessionTracker:
     def __init__(self):
         self._s: Dict[tuple, dict] = {}
 
-    def update(self, ticker: str, price: float, asof: datetime) -> dict:
+    def update(self, ticker: str, price: float, asof: datetime) -> Optional[dict]:
+        # Before today's session starts the price is the prior close, not a snapshot of today:
+        # recording it would make a ticker first quoted pre-open never count as "since the open".
+        if prior_session(asof) is not None:
+            return None
         k = (ticker, _et(asof).date())
         st = self._s.get(k)
         if st is None:
@@ -190,6 +202,19 @@ class MarketData:
         self._session = SessionTracker()
         self._rh_fund: Dict[str, tuple] = {}
         self._rh_vwap: Dict[str, tuple] = {}
+        self._sess = None
+
+    def _roll(self, asof: Optional[datetime]):
+        """Drop every cached quote when the latest session changes (e.g. at 9:30 ET), so a
+        prior-session quote cached seconds before the open is never reused as today's."""
+        if asof is None:
+            return
+        sess = last_session(asof)
+        if sess == self._sess:
+            return
+        self._sess = sess
+        for cache in (self._bars, self._chains, self._rh_eq, self._rh_opt, self._rh_fund, self._rh_vwap):
+            cache.clear()
 
     def _bars_for(self, ticker: str, day):
         sym = YF_SYMBOL.get(ticker, ticker)
@@ -230,6 +255,7 @@ class MarketData:
         for the stock tickers about to be scored, so each ticker doesn't cost its own calls."""
         if self.source != "robinhood":
             return
+        self._roll(asof)
         now = time.time()
         stale = sorted({t for t in tickers if t not in YF_SYMBOL
                         and not (t in self._rh_fund and now - self._rh_fund[t][0] < self.ttl)})
@@ -373,6 +399,7 @@ class MarketData:
     def underlying(self, ticker: str, asof: datetime, expiry=None, strike=None) -> Optional[Underlying]:
         """In Robinhood mode only Robinhood data is used. Index symbols are not Robinhood
         equities (a quote request 404s), so their spot comes from option parity at `strike`."""
+        self._roll(asof)
         if self.source == "robinhood":
             if ticker in YF_SYMBOL:
                 return self._rh_index_underlying(ticker, asof, expiry, strike)
@@ -396,9 +423,11 @@ class MarketData:
         return Underlying(float(df["Close"].iloc[-1]), float(df["Open"].iloc[0]), float(df["High"].max()),
                           float(df["Low"].min()), vwap, rvol)
 
-    def option(self, ticker: str, expiry, opt_type: str, strike: float) -> Optional[OptQuote]:
+    def option(self, ticker: str, expiry, opt_type: str, strike: float,
+               asof: Optional[datetime] = None) -> Optional[OptQuote]:
         if expiry is None:
             return None
+        self._roll(asof)
         if self.source == "robinhood":
             return self._rh_option(ticker, expiry, opt_type, strike)
         sym = CHAIN_SYMBOL.get(ticker, ticker)
@@ -449,9 +478,14 @@ def poster_cred(user: Optional[dict], now: datetime) -> Optional[float]:
 
 
 def score_contract(opt_type: str, strike: float, entry: Optional[float], u: Optional[Underlying],
-                   q: Optional[OptQuote], n_posters: int, cred: Optional[float], is_0dte: bool) -> Score:
+                   q: Optional[OptQuote], n_posters: int, cred: Optional[float], is_0dte: bool,
+                   prior=None) -> Score:
+    """`prior` is the session date when the quotes are that session's close (pre-open / weekend);
+    the score is then labelled as not live."""
     W = {"moneyness": 20, "trend": 20, "reach": 10, "rvol": 10, "option": 20, "consensus": 10, "poster": 10}
     got, avail, why = {}, {}, []
+    if prior is not None:
+        why.append(f"{prior:%a %m/%d} close, not live")
     sign = 1 if opt_type == "C" else -1
     if u:
         otm = sign * (strike - u.price) / u.price * 100      # >0 = OTM %
