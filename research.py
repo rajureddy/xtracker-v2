@@ -1,6 +1,8 @@
 """Market-data research + 0-100 confidence score for a grouped contract.
 
-Data: yfinance (delayed ~15 min for options; 1-minute bars for the underlying).
+Data: Robinhood MCP (live option + equity quotes) or yfinance (delayed ~15 min for options).
+Session open/high/low come from the Robinhood quote when it has them; VWAP and relative volume
+always come from yfinance 1-minute bars, which also fill any open/high/low Robinhood leaves out.
 Weights (sum 100) -- see README "Confidence score":
   moneyness 20 | trend vs VWAP/open 20 | strike reach vs day high/low 10 | relative volume 10
   option quality (spread/liquidity/price vs entry) 20 | consensus (# posters) 10 | poster credibility 10
@@ -42,7 +44,7 @@ class Underlying:
     open: float
     high: float
     low: float
-    vwap: float
+    vwap: Optional[float]
     rvol: Optional[float]
 
 
@@ -60,6 +62,45 @@ class OptQuote:
         if self.bid and self.ask and self.ask >= self.bid > 0:
             return (self.bid + self.ask) / 2
         return None
+
+
+def relative_volume(day_volume: float, avg_daily: float, minutes: int) -> Optional[float]:
+    """Volume so far vs the average day, pro-rated by minutes into the 390-minute session."""
+    if not avg_daily or day_volume <= 0:
+        return None
+    frac = clamp(minutes / 390.0, 1 / 390, 1)
+    return day_volume / (avg_daily * frac)
+
+
+def _session_minutes(now: Optional[datetime] = None) -> int:
+    from zoneinfo import ZoneInfo
+    et = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York"))
+    return int((et.hour * 60 + et.minute) - (9 * 60 + 30))
+
+
+def merge_underlying(rh: Optional[dict], bars: Optional[Underlying], avg_daily: Optional[float] = None,
+                     now: Optional[datetime] = None) -> Optional[Underlying]:
+    """Robinhood equity row (price + whatever open/high/low/volume it carries) merged with
+    yfinance 1-minute bars. Robinhood wins for price/open/high/low; bars supply VWAP, RVOL,
+    and any session field Robinhood left out. Without bars, RVOL is estimated from the
+    Robinhood day volume when an average daily volume is known."""
+    if not rh or not rh.get("price"):
+        return bars
+    px = float(rh["price"])
+    op = rh.get("open") or (bars.open if bars else None)
+    hi = rh.get("high") or (bars.high if bars else None)
+    lo = rh.get("low") or (bars.low if bars else None)
+    if op is None and hi is None and lo is None and bars is None:
+        # Quote only: score_contract skips trend / reach / RVOL.
+        return Underlying(px, px, px, px, px, None)
+    hi = max(hi if hi is not None else px, px)
+    lo = min(lo if lo is not None else px, px)
+    op = op if op is not None else px
+    vwap = bars.vwap if bars else None
+    rvol = bars.rvol if bars else None
+    if rvol is None and rh.get("volume") and avg_daily:
+        rvol = relative_volume(float(rh["volume"]), avg_daily, _session_minutes(now))
+    return Underlying(px, op, hi, lo, vwap, rvol)
 
 
 class MarketData:
@@ -111,7 +152,7 @@ class MarketData:
             self._rh = Client()
         return self._rh
 
-    def _rh_underlying(self, ticker: str) -> Optional[Underlying]:
+    def _rh_underlying(self, ticker: str, asof: datetime) -> Optional[Underlying]:
         hit = self._rh_eq.get(ticker)
         if hit and time.time() - hit[0] < self.ttl:
             return hit[1]
@@ -120,12 +161,8 @@ class MarketData:
         except Exception as e:
             self.note = str(e)
             row = None
-        u = None
-        if row and row.get("price"):
-            # Equity quote is last/bid/ask. There is no session open, high, low, or VWAP,
-            # so those fields stay equal to the last price and the score skips trend.
-            px = row["price"]
-            u = Underlying(px, px, px, px, px, None)
+        bars = self._yf_underlying(ticker, asof)
+        u = merge_underlying(row, bars, self._avg_volume(ticker) if row and row.get("volume") and not bars else None)
         self._rh_eq[ticker] = (time.time(), u)
         return u
 
@@ -164,7 +201,10 @@ class MarketData:
         # Index symbols are not Robinhood equities; a quote request 404s and the
         # error used to stick onto every later contract.
         if self.source == "robinhood" and ticker not in YF_SYMBOL:
-            return self._rh_underlying(ticker)
+            return self._rh_underlying(ticker, asof)
+        return self._yf_underlying(ticker, asof)
+
+    def _yf_underlying(self, ticker: str, asof: datetime) -> Optional[Underlying]:
         df = self._bars_for(ticker, asof.date())
         if df is None or len(df) == 0:
             return None
@@ -177,8 +217,7 @@ class MarketData:
         rvol = None
         avg = self._avg_volume(ticker)
         if avg and vol.sum() > 0:
-            frac = clamp(len(df) / 390.0, 1 / 390, 1)
-            rvol = float(vol.sum()) / (avg * frac)
+            rvol = relative_volume(float(vol.sum()), avg, len(df))
         return Underlying(float(df["Close"].iloc[-1]), float(df["Open"].iloc[0]), float(df["High"].max()),
                           float(df["Low"].min()), vwap, rvol)
 
@@ -244,18 +283,16 @@ def score_contract(opt_type: str, strike: float, entry: Optional[float], u: Opti
         tol = 1.5 if is_0dte else 4.0
         got["moneyness"] = W["moneyness"] * clamp(1 - max(otm, 0) / tol)
         why.append(f"{'ITM' if otm <= 0 else 'OTM'} {abs(otm):.2f}%")
-        quote_only = u.high == u.low == u.open == u.vwap == u.price
+        quote_only = u.high == u.low == u.open == u.price and u.vwap in (None, u.price)
         if quote_only:
             avail["moneyness"] = W["moneyness"]
             u = None
-        t = 0.0
     if u:
-        if sign * (u.price - u.vwap) > 0:
-            t += 0.5
-        if sign * (u.price - u.open) > 0:
-            t += 0.5
+        refs = [r for r in (u.vwap, u.open) if r is not None]
+        t = sum(1 for r in refs if sign * (u.price - r) > 0) / len(refs)
         got["trend"] = W["trend"] * t
-        why.append(("with" if t == 1 else "mixed" if t == .5 else "against") + " trend (VWAP/open)")
+        label = "VWAP/open" if u.vwap is not None else "open"
+        why.append(("with" if t == 1 else "mixed" if t == .5 else "against") + f" trend ({label})")
         extreme = u.high if opt_type == "C" else u.low
         gap = sign * (strike - extreme) / u.price * 100
         got["reach"] = W["reach"] * clamp(1 - max(gap, 0) / 1.5)
