@@ -28,6 +28,7 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
+from agent import TradeAgent, facts_from_row
 from parser import FlaggedNote, OptionCall, analyze_post, _is_prior_gain
 from research import MarketData, poster_cred, prior_session, score_contract
 
@@ -342,6 +343,7 @@ class Tracker:
         self.open_swings_peaks_csv = LOG_DIR / "open_swings_peaks.csv"
         self.load_note = ""
         self._lock = threading.Lock()
+        self.agent: TradeAgent | None = None   # Take / Watch / Skip advice; set by run_plugin
         if fresh:
             self.reset(clear_logs=True)
             # Still restore open swings after a fresh day so multi-day rows carry forward.
@@ -792,7 +794,22 @@ class Tracker:
     def _set_rows(self, by_key: dict, items):
         rows = [by_key[k] for k, _ in items if k in by_key]
         rows.sort(key=lambda r: (-r["score"].total, r["first"].posted_at or datetime.min.replace(tzinfo=ET)))
+        if self.agent is not None:
+            # Mid-refresh publishes keep the last decision until the agent runs on the new quotes.
+            for r in rows:
+                r["decision"] = self.agent.latest.get(_row_key(r["first"]))
         self.rows = rows
+
+    def _decide(self, asof: datetime, live: bool):
+        """Take / Watch / Skip for every row: contract numbers first, TraderGrader rank second.
+        Advice only; nothing here places or touches an order."""
+        if self.agent is None:
+            return
+        self.agent.decide_rows(
+            self.rows,
+            facts_fn=lambda r: facts_from_row(r, asof, _grade_marks(r["handles"])[:2]),
+            key_fn=lambda r: _row_key(r["first"]),
+            asof=asof, log=live)
 
     def research(self, asof: datetime, with_quotes: bool = True, on_progress=None):
         """Score one row per contract. A quote younger than quote_ttl is reused."""
@@ -859,6 +876,7 @@ class Tracker:
         for key in list(self._quotes):
             if key not in live:
                 del self._quotes[key]
+        self._decide(asof, live=with_quotes)
         if with_quotes:
             self._write_scores(asof)
             self._persist_open_swings()
@@ -869,7 +887,7 @@ class Tracker:
             w = csv.writer(f)
             w.writerow(["asof_et", "ticker", "type", "strike", "expiry", "callout_et", "entry", "opt_last", "opt_mid",
                         "opt_peak", "underlying", "dist_pct", "posters", "confidence", "reasons", "flags", "handles",
-                        "first_url"])
+                        "first_url", "agent", "agent_reason"])
             for r in self.rows:
                 c, u, q = r["first"], r["u"], r["q"]
                 w.writerow([asof.strftime("%Y-%m-%d %H:%M"), c.ticker, c.opt_type, c.strike, c.expiry_label,
@@ -878,7 +896,9 @@ class Tracker:
                             "" if r.get("peak") is None else r["peak"],
                             f"{u.price:.2f}" if u else "",
                             f"{(c.strike-u.price)/u.price*100:.2f}" if u else "", r.get("posters", len(r["handles"])), r["score"].total,
-                            "; ".join(r["score"].reasons), ";".join(r["flags"]), " ".join(r["handles"]), c.url])
+                            "; ".join(r["score"].reasons), ";".join(r["flags"]), " ".join(r["handles"]), c.url,
+                            r["decision"].action if r.get("decision") else "",
+                            r["decision"].reason if r.get("decision") else ""])
 
 
 # ----------------------------------------------------------------- rendering
@@ -909,6 +929,7 @@ TG_FILE = HERE / "tradergrader.json"
 _TG: dict[str, tuple[int, str]] = {}
 _TG_MTIME: float | None = None
 RICH_BAND = {"green": "bold bright_green", "orange": "bold orange1", "yellow": "bold yellow"}
+AGENT_STYLE = {"TAKE": "bold bright_green", "WATCH": "bold yellow", "SKIP": "dim red"}
 
 
 def _reload_grades() -> None:
@@ -1025,6 +1046,7 @@ def row_view(r, avatars: dict[str, str] | None = None, today: date | None = None
                 dist=round((c.strike - u.price) / u.price * 100, 2) if u else None,
                 posters=r.get("posters", len(r["handles"])), conf=sc.total, handles=r["handles"], marks=marks,
                 grade=grade, band=band, why=", ".join(sc.reasons),
+                agent=r["decision"].view() if r.get("decision") else None,
                 flags=r["flags"], url=latest.url or c.url,
                 bucket=bucket,
                 expiry_iso=c.expiry.isoformat() if c.expiry else "")
@@ -1047,6 +1069,9 @@ def _prior_note(asof) -> str:
 
 def web_payload(tr, asof, status=""):
     status = _prior_note(asof) + status
+    agent = getattr(tr, "agent", None)
+    if agent is not None and agent.note:
+        status += "  ·  " + agent.note
     avatars = _avatar_by_handle(getattr(tr, "users", {}) or {})
     today = asof.date()
     rows = [row_view(r, avatars, today) for r in tr.rows]
@@ -1058,7 +1083,8 @@ def web_payload(tr, asof, status=""):
                 call_contracts=sum(r["type"] == "C" for r in rows), put_contracts=sum(r["type"] == "P" for r in rows),
                 high=sum(r["conf"] >= 75 for r in rows), medium=sum(50 <= r["conf"] < 75 for r in rows),
                 low=sum(r["conf"] < 50 for r in rows), multi=sum(r["posters"] >= 2 for r in rows),
-                flagged=len(flagged), swing=n_swing, zerodte=len(rows) - n_swing)
+                flagged=len(flagged), swing=n_swing, zerodte=len(rows) - n_swing,
+                take=sum(1 for r in rows if (r.get("agent") or {}).get("action") == "TAKE"))
     return dict(asof=f"{asof:%a %b %d %H:%M}", status=status, summary=summ, rows=rows, flagged=flagged)
 
 
@@ -1080,7 +1106,12 @@ def build_table(tr: Tracker, asof: datetime, title_extra="", limit=40):
         is_call = v["type"] == "C"
         base = "green" if is_call else "red"
         cp = Text("CALL" if is_call else "PUT", style=f"bold white on {'dark_green' if is_call else 'dark_red'}")
-        why = Text(v["why"])
+        why = Text()
+        ag = v.get("agent")
+        if ag:
+            why.append(ag["action"], style=AGENT_STYLE.get(ag["action"], ""))
+            why.append(f" {ag['reason']} · ", style="grey70")
+        why.append(v["why"])
         if v["flags"]:
             why.append(" [", style="grey50")
             for i, fl in enumerate(v["flags"]):
@@ -1125,7 +1156,8 @@ def build_table(tr: Tracker, asof: datetime, title_extra="", limit=40):
 
 # ----------------------------------------------------------------- modes
 def run_plugin(interval=30, start="09:00", end="16:00", ignore_hours=False, web=True, port=8081,
-               secret="", md_source="robinhood", fresh=False):
+               secret="", md_source="robinhood", fresh=False, agent_mode="rules",
+               agent_model="claude-opus-5-5", agent_effort="low"):
     import webview
 
     dirty = threading.Event()
@@ -1136,6 +1168,11 @@ def run_plugin(interval=30, start="09:00", end="16:00", ignore_hours=False, web=
     session_start = now0.replace(hour=s_h.hour, minute=s_h.minute, second=0, microsecond=0)
     tr = Tracker(MarketData(ttl=max(interval - 5, 10), source=md_source),
                  session_start=session_start, fresh=fresh, quote_ttl=interval)
+    if agent_mode != "off":
+        tr.agent = TradeAgent(agent_mode, LOG_DIR, tr.log_day, model=agent_model, effort=agent_effort)
+        if tr.agent.judge is not None:
+            # A Claude answer arrives on a worker thread; wake the loop so the table shows it.
+            tr.agent.judge.on_result = dirty.set
     pending: queue.Queue = queue.Queue()
 
     def on_ingest(records: list) -> dict:
@@ -1319,6 +1356,12 @@ def main():
     ap.add_argument("--ingest-secret", default=os.environ.get("XTRACKER_INGEST_SECRET", ""),
                     help="optional shared secret; extension sends X-Ingest-Secret header")
     ap.add_argument("--quotes", choices=("robinhood", "yahoo"), default="robinhood")
+    ap.add_argument("--agent", choices=("off", "rules", "claude"), default="rules",
+                    help="Take/Watch/Skip advice per contract (never places orders). 'claude' also asks Claude "
+                         "on rows where the contract's own numbers conflict (needs ANTHROPIC_API_KEY or ant auth login)")
+    ap.add_argument("--agent-model", default="claude-opus-5-5", help="Claude model for --agent claude")
+    ap.add_argument("--agent-effort", choices=("low", "medium", "high"), default="low",
+                    help="Claude effort for --agent claude (default low: short judgment calls)")
     ap.add_argument("--fresh", action="store_true",
                     help="wipe today's CSV and start empty (default reloads today's calls and flagged notes)")
     a = ap.parse_args()
@@ -1330,7 +1373,8 @@ def main():
                        also_plugin=True, secret=a.ingest_secret)
         else:
             run_plugin(a.interval, a.start, a.end, a.now, web=a.web, port=a.port,
-                       secret=a.ingest_secret, md_source=a.quotes, fresh=a.fresh)
+                       secret=a.ingest_secret, md_source=a.quotes, fresh=a.fresh, agent_mode=a.agent,
+                       agent_model=a.agent_model, agent_effort=a.agent_effort)
     else:
         run_live_x(a.token_file, a.interval, a.start, a.end, a.now, web=a.web, port=a.port,
                    also_plugin=False, secret=a.ingest_secret)
