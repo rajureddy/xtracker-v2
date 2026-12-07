@@ -83,6 +83,33 @@ A contract with **no live option quote** is capped at **60**, so missing data ca
 
 **#Post / Consensus** counts distinct posters on the whole contract (ticker / strike / C|P / expiry), even when their posts landed in different minutes and show as separate rows.
 
+### Agent (Take / Watch / Skip)
+
+Each contract also gets an **Agent** column: **TAKE**, **WATCH** or **SKIP**, with a one-line reason (shown first in **Why**) and a plan on the option premium: **E** entry at the current mark, **S** stop, **T** target. The **Take** chip shows only the contracts it would take. It is advice only. It never places, reviews, or cancels an order, and Robinhood stays read-only.
+
+The contract's own numbers come first and the TraderGrader rank second:
+
+1. **Hard rules** (TG cannot override these). SKIP when the contract is expired or a likely misread (`strike-far`), the spread is over 30% (0DTE) / 35% (swing), IV is over 200%, volume + OI is under 100, it is more than 2% (0DTE) / 10% (swing) out of the money, the mark is already +60% (0DTE) / +80% (swing) over the poster's entry (chasing) or −50% under it (failing), or the premium is under 0.05. WATCH when there is no live option quote or the quotes are the prior close.
+2. **Score.** Conf plus a small TG nudge: green top 10 +5, other green +3, orange 0, yellow −3. TAKE at 70 or more, WATCH at 50–69, SKIP below 50. When the nudge changes the call, the reason says `TG #3 green tipped it up`.
+3. **Conflicts.** When the contract's numbers disagree (high Conf but against the trend, high Conf but already well up since the post, middling Conf with strong trend and RVOL), the rules play it safe with WATCH. With `--agent claude`, Claude makes that call instead and the badge shows `AI`.
+
+Plan: 0DTE stop −30% / target +50%; swing stop −40% / target +80%. The thresholds are constants at the top of `agent.py`.
+
+| Flag | Meaning |
+|---|---|
+| `--agent rules` | Default. Rules only, no API calls. |
+| `--agent claude` | Rules, plus Claude (`claude-opus-5-5`, low effort) on conflicted rows only. Needs `pip install -r requirements.txt` and `ant auth login` or `ANTHROPIC_API_KEY`. Rules answer until Claude replies, the same row is asked again only when its numbers move, and a run is capped at 300 asks. If Claude errors or declines, the rules answer stands and the status line says why. |
+| `--agent off` | No Agent column. |
+| `--agent-model`, `--agent-effort` | Claude model and effort for `--agent claude`. |
+
+**Proving it.** The tracker logs every change of decision to `logs/decisions_<date>.csv`, and for each contract the first live decision plus the highest, lowest and last mark after it to `logs/agent_outcomes_<date>.csv` (target or stop, whichever came first). After a few sessions run:
+
+```powershell
+python score_decisions.py            # all days; or a date, or --since 2026-12-01
+```
+
+It prints target-hit rate, stop-hit rate and plan P/L for the agent's TAKE / WATCH / SKIP groups next to the plain Conf ≥75 band on the same contracts, and says whether the Takes are beating the Conf ranking.
+
 ### KPI strip
 
 The numbers under the title (Posts, Live calls, Contracts, Calls/Puts, Conf bands, ≥2 posters, Flagged) are counts from the current day’s scored table and flagged list.
@@ -175,6 +202,7 @@ Useful flags:
 | `--port 8081` | UI + ingest port |
 | `--interval 30` | Table refresh seconds |
 | `--quotes robinhood\|yahoo` | Quote source |
+| `--agent rules\|claude\|off` | Take / Watch / Skip advice (see Agent above) |
 | `--fresh` | Wipe today’s CSV and start empty |
 | `--ingest-secret` | Optional shared secret (`XTRACKER_INGEST_SECRET`) |
 
@@ -198,11 +226,14 @@ Edit `tradergrader.json` to change green / orange / yellow handles; the tracker 
 | `webview.py` | Local UI + `/api/ingest` (127.0.0.1 only) |
 | `parser.py` | Live vs flagged parsing |
 | `research.py` | Quotes + confidence score |
+| `agent.py` | Take / Watch / Skip agent (rules + optional Claude) |
+| `score_decisions.py` | Scores the agent's calls against outcomes |
 | `robinhood_mcp.py` | Robinhood MCP quote client |
 | `tradergrader.json` | Green / orange / yellow highlight roster |
 | `extension/` | MV3 scrape + push to localhost |
 | `logs/` | Daily CSV (gitignored) |
 | `test_parser.py` | Parser checks: `python test_parser.py` |
+| `test_agent.py` | Agent checks (offline): `python test_agent.py` |
 | `smoke_ingest.py` | Sample ingest without Chrome |
 
 ## Smoke test (no Chrome)

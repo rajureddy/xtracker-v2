@@ -132,6 +132,14 @@ tr.tg-hit td.tk{font-weight:700}
 .tg-badge.tg-green{color:#03150b;background:#39ff88;border-color:#39ff88;text-shadow:none}
 .tg-badge.tg-orange{color:#1a0c00;background:#ff9a3c;border-color:#ff9a3c;text-shadow:none}
 .tg-badge.tg-yellow{color:#1a1600;background:#ffe14d;border-color:#ffe14d;text-shadow:none}
+.ag{display:inline-block;font-family:var(--head);font-size:10px;font-weight:600;letter-spacing:.08em;
+  padding:1px 6px;border:1px solid;line-height:1.4;text-shadow:none}
+.ag.TAKE{color:#03150b;background:#39ff88;border-color:#39ff88}
+.ag.WATCH{color:#1a1600;background:#ffe14d;border-color:#ffe14d}
+.ag.SKIP{color:#ff8a8a;background:transparent;border-color:#5a1f1f}
+.ag-src{color:var(--faint);font-size:10px;margin-left:4px}
+.plan{display:block;color:var(--dim);font-size:11px;margin-top:2px}
+.ag-why{color:var(--ink)}
 a.who{color:inherit}
 .ent{color:var(--dim);font-size:12px}
 .legend{font-size:11px;letter-spacing:.04em;color:var(--faint)}
@@ -156,6 +164,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
       <div class="chips" id="filters" role="group" aria-label="Scope">
         <button type="button" class="chip" data-f="live" aria-pressed="true">Live</button>
         <button type="button" class="chip" data-f="top" aria-pressed="false">Top</button>
+        <button type="button" class="chip" data-f="take" aria-pressed="false">Take</button>
         <button type="button" class="chip" data-f="flagged" aria-pressed="false">Flagged</button>
         <button type="button" class="chip" data-f="all" aria-pressed="false">All</button>
         <button type="button" class="chip" data-f="swing" aria-pressed="false">Swing</button>
@@ -181,7 +190,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
     <div class="tw"><table class="dt"><thead><tr>
       <th data-k="time">Time ET</th><th data-k="added">Added</th><th data-k="ticker">Ticker</th><th data-k="type">C/P</th><th data-k="strike">Strike</th>
       <th data-k="expiry">Expiry</th><th data-k="entry">Entry</th><th data-k="opt">Opt last/mid</th><th data-k="peak">Peak</th><th data-k="underlying">Undl</th>
-      <th data-k="dist">Dist %</th><th data-k="posters">#Post</th><th data-k="conf">Conf</th><th data-k="grade">TG</th><th>Poster(s)</th><th>Why / flags</th><th>Post</th>
+      <th data-k="dist">Dist %</th><th data-k="posters">#Post</th><th data-k="conf">Conf</th><th data-k="agent" title="Take / Watch / Skip from the agent: contract numbers first, TraderGrader second. Advice only, never places orders.">Agent</th><th data-k="grade">TG</th><th>Poster(s)</th><th>Why / flags</th><th>Post</th>
     </tr></thead><tbody id="tb"></tbody></table></div>
     <p class="empty" id="empty" hidden>No live contracts with a real strike and call/put.</p>
   </section>
@@ -219,6 +228,7 @@ function visibleRows(){
   // (e.g. a swing that reached its expiry today). Every other tab = today's 0DTE posts only.
   let list=view==="swing"?rows.filter(o=>o.bucket==="swing"||!postedToday(o)):rows.filter(o=>o.bucket!=="swing"&&postedToday(o));
   if(view==="top") list=list.filter(o=>o.band==="green");
+  if(view==="take") list=list.filter(o=>o.agent&&o.agent.action==="TAKE");
   if(kind==="stocks") list=list.filter(o=>!isEtf(o.ticker));
   else if(kind==="etfs") list=list.filter(o=>isEtf(o.ticker));
   return list;
@@ -229,9 +239,9 @@ function setView(v,redraw){
   view=v;
   document.querySelectorAll("#filters .chip").forEach(c=>c.setAttribute("aria-pressed",String(c.dataset.f===v)));
   const live=document.getElementById("live-panel"), fl=document.getElementById("flag-panel");
-  const showLive=v==="live"||v==="all"||v==="top"||v==="swing", showFl=v==="flagged"||v==="all";
+  const showLive=v==="live"||v==="all"||v==="top"||v==="swing"||v==="take", showFl=v==="flagged"||v==="all";
   live.hidden=!showLive; fl.hidden=!showFl;
-  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts",swing:"Swing contracts"};
+  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts",swing:"Swing contracts",take:"Agent: Take"};
   document.getElementById("title").textContent=titles[v]||"Live contracts";
   syncLayoutChips();
   if(redraw!==false) draw();
@@ -249,7 +259,7 @@ function setLayout(l){
   draw();
 }
 function syncLayoutChips(){
-  const show=view==="live"||view==="all"||view==="top"||view==="swing";
+  const show=view==="live"||view==="all"||view==="top"||view==="swing"||view==="take";
   document.getElementById("layouts").hidden=!show;
   document.getElementById("kinds").hidden=!show;
   document.getElementById("sep-layouts").hidden=!show;
@@ -287,16 +297,24 @@ function peakHtml(o){
   const pct=o.peak_pct==null?"":` <span class="peak-pct">(${o.peak_pct>=0?"+":""}${o.peak_pct}%)</span>`;
   return`<td class="num">${f(o.peak)}${pct}</td>`;
 }
+const AG_RANK={TAKE:3,WATCH:2,SKIP:1};
+function agentHtml(a){
+  if(!a)return`<td>-</td>`;
+  const src=a.source&&a.source!=="rules"?`<span class="ag-src">${a.source==="claude"?"AI":esc(a.source.replace(/^rules \(|\)$/g,""))}</span>`:"";
+  const plan=a.entry!=null&&a.action!=="SKIP"?`<span class="plan">E ${f(a.entry)} · S ${f(a.stop)} · T ${f(a.target)}</span>`:"";
+  return `<td title="${esc(a.action+": "+a.reason+(a.score!=null?" (score "+a.score+")":""))}"><span class="ag ${esc(a.action)}">${esc(a.action)}</span>${src}${plan}</td>`;
+}
 function rowHtml(o){const cc=o.conf>=75?"hi":o.conf>=50?"mid":"lo";
 const tags=(o.flags&&o.flags.length)?` <span class="tag">[${esc(o.flags.join(","))}]</span>`:"";
 const tg=o.grade?`<td class="num">${tgBadge(o.band,o.grade)}</td>`:`<td class="num">-</td>`;
 const tgCls=o.band?` tg-${o.band} tg-hit`:"";
 return `<tr class="${o.type}${o.posters>=2?" multi":""}${tgCls}"><td class="num">${o.time}</td><td class="num">${esc(o.added||"—")}</td><td class="tk">${esc(o.ticker)}</td><td class="cp">${o.type=="C"?"CALL":"PUT"}</td>
 <td class="num">${o.strike}</td><td>${esc(o.expiry)}</td><td class="num">${f(o.entry)}</td><td class="num">${esc(o.opt)}${moveArrow(o.move)}</td>${peakHtml(o)}<td class="num">${f(o.underlying)}</td><td class="num">${o.dist==null?"-":o.dist.toFixed(2)}</td>
-<td class="num">${o.posters}</td><td class="num ${cc}">${o.conf}</td>${tg}<td class="poster">${posterHtml(o)}</td><td class="why">${esc(o.why)}${tags}</td>
+<td class="num">${o.posters}</td><td class="num ${cc}">${o.conf}</td>${agentHtml(o.agent)}${tg}<td class="poster">${posterHtml(o)}</td><td class="why">${o.agent?`<span class="ag-why">${esc(o.agent.reason)}</span> · `:""}${esc(o.why)}${tags}</td>
 <td>${o.url?`<a href="${esc(o.url)}" target="_blank" rel="noopener">post</a>`:""}</td></tr>`}
 function cmpVal(a,b,k){let x=a[k],y=b[k];if(k==="ticker"){x=(x||"").toString().toUpperCase();y=(y||"").toString().toUpperCase();return x<y?-1:x>y?1:0}
 if(k==="added"){x=a.added_sort||a.added||"";y=b.added_sort||b.added||"";return x<y?-1:x>y?1:0}
+if(k==="agent"){x=a.agent?AG_RANK[a.agent.action]||0:0;y=b.agent?AG_RANK[b.agent.action]||0:0;return x>y?1:x<y?-1:0}
 if(k==="grade"){x=a.grade==null?-1e9:-a.grade;y=b.grade==null?-1e9:-b.grade;return x>y?1:x<y?-1:0}
 x=x==null?-1e9:x;y=y==null?-1e9:y;return x>y?1:x<y?-1:0}
 function sortRows(list){
@@ -316,16 +334,16 @@ function groupRows(list){
 }
 function renderBucket(parts,label,list,showHeader){
   if(!list.length)return;
-  if(showHeader)parts.push(`<tr class="sec"><td colspan="17">${esc(label)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
+  if(showHeader)parts.push(`<tr class="sec"><td colspan="18">${esc(label)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
   if(layout==="list"){for(const o of sortRows(list))parts.push(rowHtml(o));return}
   for(const g of groupRows(list)){
-    parts.push(`<tr class="grp"><td colspan="17">${esc(g.t)}<span class="n">${g.n} contract${g.n===1?"":"s"}</span><span class="best">best ${g.best<-1e8?"—":g.best}</span></td></tr>`);
+    parts.push(`<tr class="grp"><td colspan="18">${esc(g.t)}<span class="n">${g.n} contract${g.n===1?"":"s"}</span><span class="best">best ${g.best<-1e8?"—":g.best}</span></td></tr>`);
     for(const o of g.items)parts.push(rowHtml(o));
   }
 }
 function renderHorizon(parts,horizonLabel,list,showHorizon,showKindSplit){
   if(!list.length)return;
-  if(showHorizon)parts.push(`<tr class="sec"><td colspan="17">${esc(horizonLabel)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
+  if(showHorizon)parts.push(`<tr class="sec"><td colspan="18">${esc(horizonLabel)}<span class="n">${list.length} contract${list.length===1?"":"s"}</span></td></tr>`);
   const etfs=list.filter(o=>isEtf(o.ticker));
   const stocks=list.filter(o=>!isEtf(o.ticker));
   if(kind==="etfs")renderBucket(parts,"ETFs / indexes",etfs,false);
@@ -341,6 +359,7 @@ const shown=visibleRows();
 const empty=document.getElementById("empty");
 empty.hidden=shown.length>0;
 const emptyMsg=()=>{
+  if(view==="take")return "No contracts the agent would take right now.";
   if(view==="top")return kind==="etfs"?"No green-list ETF posts yet.":kind==="stocks"?"No green-list stock posts yet.":"No posts yet from the green list.";
   if(view==="swing")return kind==="etfs"?"No swing ETF / index contracts yet.":kind==="stocks"?"No swing stock contracts yet.":"No swing contracts yet.";
   return kind==="etfs"?"No ETF / index contracts yet.":kind==="stocks"?"No stock contracts yet.":"No live contracts with a real strike and call/put.";
@@ -386,6 +405,7 @@ document.getElementById("sum").innerHTML=`
 <div class="kpi"><span class="k">Conf ≥75</span><span class="v hi">${s.high||0}</span></div>
 <div class="kpi"><span class="k">50–74</span><span class="v mid">${s.medium||0}</span></div>
 <div class="kpi"><span class="k">&lt;50</span><span class="v lo">${s.low||0}</span></div>
+<div class="kpi"><span class="k">Take</span><span class="v hi">${s.take||0}</span></div>
 <div class="kpi"><span class="k">≥2 posters</span><span class="v">${s.multi||0}</span></div>
 <div class="kpi"><span class="k">Flagged</span><span class="v mid">${s.flagged||0}</span></div>`;
 document.getElementById("st").textContent=(j.status||"")+" · fetched "+new Date().toLocaleTimeString();draw();drawFlagged(flagged)}
