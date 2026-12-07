@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from research import (MarketData, OptQuote, last_session, minutes_into_session, parity_spot,
-                      rh_underlying, score_contract, session_start_utc)
+                      prior_session, rh_underlying, score_contract, session_start_utc)
 
 ET = ZoneInfo("America/New_York")
 OPEN = datetime(2026, 10, 30, 9, 31, tzinfo=ET)
@@ -178,6 +178,50 @@ check("XSP = SPX / 10", u and abs(u.price - 729.707) < 1e-9 and abs(u.open - 735
 md = rh_md(idx={"VIX": 17.2})
 u = md.underlying("VIX", SAT, date(2026, 12, 16), 20)
 check("VIX spot from index quote", u and u.price == 17.2, u)
+
+# 14. Pre-open / weekend quotes are the prior close and are labelled, never read as live.
+check("prior_session: Saturday and Monday pre-open -> Friday",
+      prior_session(SAT) == date(2026, 12, 4) and prior_session(MON_PRE) == date(2026, 12, 4))
+check("prior_session: during the session -> None", prior_session(NOW) is None
+      and prior_session(datetime(2026, 12, 7, 9, 30, tzinfo=ET)) is None)
+sc = score_contract("C", 735, 3.0, rh_underlying({"price": 730.0}, None, MON_PRE), None, 1, None, False,
+                    prior=prior_session(MON_PRE))
+check("prior close named first in Why", sc.reasons and sc.reasons[0] == "Fri 12/04 close, not live", sc.reasons)
+sc = score_contract("C", 735, 3.0, rh_underlying({"price": 730.0}, None, NOW), None, 1, None, False)
+check("live session has no prior-close reason", not any("not live" in r for r in sc.reasons), sc.reasons)
+
+# 15. A ticker first quoted pre-open still counts as watched since the open from 9:30.
+md = rh_md({"price": 99.0})
+md.underlying("AAPL", datetime(2026, 12, 7, 9, 5, tzinfo=ET))
+for px, t in ((100.0, 31), (103.0, 45), (101.0, 60)):
+    md._rh.row = {"price": px}
+    u = md.underlying("AAPL", datetime(2026, 12, 7, 9, 0, tzinfo=ET) + timedelta(minutes=t))
+check("pre-open price is not today's open", u and (u.open, u.high, u.low) == (100.0, 103.0, 100.0), u)
+
+# 16. Quotes cached seconds before 9:30 are dropped at the open, not reused as today's.
+mon = {"SPY": dict(FUND["SPY"], market_date="2026-12-07", open=731.0)}
+md = rh_md({"price": 728.0}, fund=fri, opts={("SPY", "C"): {"last": 2.0, "bid": 1.9, "ask": 2.1,
+                                                            "volume": 1, "oi": 1, "iv": None}})
+md.ttl = 600
+pre = datetime(2026, 12, 7, 9, 29, 50, tzinfo=ET)
+u = md.underlying("SPY", pre)
+q = md.option("SPY", date(2026, 12, 11), "C", 735, pre)
+check("pre-open: Friday fundamentals", u and u.open == 734.19, u)
+md._rh.fund = mon
+md._rh.row = {"price": 732.0}
+md._rh.opts = {("SPY", "C"): {"last": 2.5, "bid": 2.4, "ask": 2.6, "volume": 9, "oi": 9, "iv": None}}
+post = datetime(2026, 12, 7, 9, 30, 10, tzinfo=ET)
+u = md.underlying("SPY", post)
+q = md.option("SPY", date(2026, 12, 11), "C", 735, post)
+check("at the open: cached Friday data dropped", u and u.price == 732.0 and u.open == 731.0, u)
+check("at the open: option re-quoted", q and q.last == 2.5, q)
+
+# 17. Reach shows in Why.
+u = rh_underlying({"price": 100.0, "open": 99.0, "high": 101.0, "low": 98.0}, None, NOW)
+sc = score_contract("C", 102, 1.0, u, None, 1, None, False)
+check("reach reason: call strike past day high", "strike 1.00% past day high" in sc.reasons, sc.reasons)
+sc = score_contract("P", 99, 1.0, u, None, 1, None, False)
+check("reach reason: put strike already reached", "day low reached strike" in sc.reasons, sc.reasons)
 
 # 9. Yahoo mode unchanged: VWAP/open trend and RVOL from bars.
 md = MarketData(ttl=0, source="yahoo")

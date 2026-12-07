@@ -59,7 +59,7 @@ One row = one contract. Multiple posts from the same or different people on that
 |---|---:|---|
 | Moneyness | 20 | Closer ITM / near ATM scores higher (tighter band for 0DTE). |
 | Trend | 20 | Spot vs VWAP and vs open, in the direction of the call/put. |
-| Reach | 10 | Strike vs day high (calls) or day low (puts). |
+| Reach | 10 | Strike vs day high (calls) or day low (puts). Why shows `day high reached strike` or `strike 0.40% past day high`. |
 | Relative volume | 10 | Intraday volume vs recent average (when available). |
 | Option quality | 20 | Bid/ask spread, liquidity (volume + OI), mark vs entry, high IV penalty. |
 | Consensus | 10 | More distinct posters on the same contract → higher. |
@@ -75,7 +75,7 @@ In Robinhood mode (`--quotes robinhood`) Conf uses **only Robinhood data**; Yaho
 | Relative volume | Day volume vs 30-day average volume, both from `get_equity_fundamentals`, pro-rated by minutes into the session. Indexes have no volume, so it is skipped. |
 | Option quality | Robinhood option quote (unchanged). |
 
-Session data is used only when its `market_date` is the latest session (today after 9:30 ET, else the prior weekday), so on weekends and before the open it describes the prior session. If session data is missing, the tracker's own price snapshots stand in for open/high/low when it has watched the ticker since 9:35 ET. All of these are read-only market-data tools in `READ_TOOLS`.
+Session data is used only when its `market_date` is the latest session (today after 9:30 ET, else the prior weekday), so on weekends and before the open it describes the prior session. Those runs are labelled, not scored as live: every row gets the `prior-close` flag and Why starts with e.g. `Fri 12/04 close, not live`, the status line starts with `PRE-OPEN`, and the prior close does not move Peak or the ▲/▼ arrow. At 9:30 ET every cached quote is dropped and re-fetched, and a ticker first quoted before the open still gets its open/high/low from the tracker's own snapshots. If session data is missing, the tracker's own price snapshots stand in for open/high/low when it has watched the ticker since 9:35 ET. All of these are read-only market-data tools in `READ_TOOLS`.
 
 Skipped parts are dropped and Conf is rescaled from what remains. `--quotes yahoo` still uses Yahoo 1-minute bars for VWAP, open/high/low, and RVOL.
 
