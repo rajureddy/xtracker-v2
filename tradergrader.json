@@ -16,54 +16,60 @@
     "https://x.com/tradergrader/status/2124673886365323524",
     "https://x.com/tradergrader/status/2127092599651807592",
     "https://x.com/tradergrader/status/2127217298016788770",
-    "https://x.com/tradergrader/status/2129284329494987130"
+    "https://x.com/tradergrader/status/2129284329494987130",
+    "https://x.com/tradergrader/status/2132242409618547032",
+    "https://x.com/tradergrader/status/2132181936823214498"
   ],
   "updated_from": {
-    "date": "2026-12-06",
+    "date": "2026-12-13",
     "posts": [
-      "https://x.com/tradergrader/status/2129284329494987130"
+      "https://x.com/tradergrader/status/2132242409618547032",
+      "https://x.com/tradergrader/status/2132181936823214498"
     ],
-    "summary": "Weekly risers/fallers, Nov 23-27 -> Nov 30-Dec 4 (avg max ROI). Risers moved to the top of green in new-rank order: em5mil (#52->#1, from orange), TheBlueBMs (#32->#6), Mikeoptionss (#59->#7), EYEsotrades (#57->#10, from orange), itsCblast (#44->#14, from orange). Fallers moved from green to the top of orange in new-rank order: Spider_Trades (#4->#47), KoryOptions (#20->#57), KINGOPTIONSmtx (#23->#58), SRTBrunooo (#5->#73), tenfourtrades (#42->#74)."
+    "summary": "TraderGrader Max ROI Breakdown by Trader, Dec 7-11 (30 most active traders ranked by avg max ROI). Ranks #1-27 (avg max ROI +40% or more) are the top of green in TG rank order: Zyverla #1 +360%, ZG121015 #2 +303%, ElPolitico701 #3 +273%, SAMComplete #4 +235%, BreadWinneh #5 +217%, PrintsCash #6 +192%, ElonMothz #7 +176%, clintoptions #8 +173%, jebenatrades #9 +148%, itsadripmtrades #10 +130%, BrolicBitcoins #11 +127%, TheJessiEdge #12 +121% (new), RockLeeSPX #13 +119% (from orange), John0dte #14 +109%, BatsPortfolio #15 +100%, TradingRaken #16 +96%, TheTradingNinja #17 +96%, christradesodte #18 +86% (new), capricekayem #19 +78%, xRichthofen #20 +67%, _0DTE #21 +66%, TheBlueBMs #22 +63%, TradeArchitect2 #23 +56%, CassyTrades #24 +54%, PordiaProfits #25 +48%, TradesWithGS_ #26 +47%, AvaScansAI #27 +40%. Green names not in this week's top 30 follow in their previous order. Ranks #28-30 go to yellow in TG order: mikalche #28 +31%, AssetsCardave #29 +29% (new), TheMarketRaven #30 +15%. Orange unchanged except RockLeeSPX moving up. Also fixed the handle typo lamJohnJsmith -> IamJohnJsmith (same orange spot) so it matches; the old spelling stays as an alias."
   },
   "bands": {
     "green": [
-      "em5mil",
+      "Zyverla",
+      "ZG121015",
+      "ElPolitico701",
+      "SAMComplete",
+      "BreadWinneh",
+      "PrintsCash",
+      "ElonMothz",
+      "clintoptions",
+      "jebenatrades",
+      "itsadripmtrades",
+      "BrolicBitcoins",
+      "TheJessiEdge",
+      "RockLeeSPX",
+      "John0dte",
+      "BatsPortfolio",
+      "TradingRaken",
+      "TheTradingNinja",
+      "christradesodte",
+      "capricekayem",
+      "xRichthofen",
+      "_0DTE",
       "TheBlueBMs",
+      "TradeArchitect2",
+      "CassyTrades",
+      "PordiaProfits",
+      "TradesWithGS_",
+      "AvaScansAI",
+      "em5mil",
       "Mikeoptionss",
       "EYEsotrades",
       "itsCblast",
-      "TradingRaken",
-      "ElonMothz",
       "swiperscalps",
-      "BreadWinneh",
-      "BrolicBitcoins",
-      "capricekayem",
-      "Zyverla",
-      "PordiaProfits",
-      "xRichthofen",
       "UltraInstinctRJ",
       "VantaSignals",
       "smartertrader",
       "TrdeToScale",
-      "SAMComplete",
-      "TheTradingNinja",
-      "BatsPortfolio",
-      "CassyTrades",
-      "_0DTE",
-      "itsadripmtrades",
-      "TradeArchitect2",
-      "ElPolitico701",
-      "AvaScansAI",
-      "John0dte",
-      "jebenatrades",
       "distinctalerts",
-      "ZG121015",
       "MyBankIsFat",
       "metakwan",
-      "clintoptions",
-      "TradesWithGS_",
       "dreamer8five",
-      "PrintsCash",
       "tmoneytips",
       "onlyonelancelot",
       "SpyGirlLife",
@@ -91,20 +97,21 @@
       "KappaCalls",
       "UI_Trades",
       "MP9Trades",
-      "lamJohnJsmith",
+      "IamJohnJsmith",
       "pacificcrestca",
-      "jpsca1ps",
-      "RockLeeSPX"
+      "jpsca1ps"
     ],
     "yellow": [
-      "OEABANKZ",
       "mikalche",
-      "TheMarketRaven"
+      "AssetsCardave",
+      "TheMarketRaven",
+      "OEABANKZ"
     ]
   },
   "aliases": {
     "zoeostonks": "zoeastonks",
     "_0dte": "_0DTE",
-    "olymforgecirle": "Olympforgecirle"
+    "olymforgecirle": "Olympforgecirle",
+    "lamjohnjsmith": "IamJohnJsmith"
   }
 }
