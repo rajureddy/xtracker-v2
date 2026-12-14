@@ -1341,6 +1341,11 @@ def run_live_x(token_file=None, interval=30, start="09:00", end="16:00", ignore_
 
 
 def main():
+    try:   # optional: load ANTHROPIC_API_KEY etc. from a gitignored .env; real env vars win
+        from dotenv import load_dotenv
+        load_dotenv(HERE / ".env", override=False)
+    except ImportError:
+        pass
     ap = argparse.ArgumentParser(description="xtracker-v2: Chrome-plugin (or optional X API) options tracker.")
     ap.add_argument("--plugin", "--no-x-api", dest="plugin", action="store_true",
                     help="plugin-only mode: no X API token; accept posts via /api/ingest")

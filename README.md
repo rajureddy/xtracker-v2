@@ -98,7 +98,7 @@ Plan: 0DTE stop −30% / target +50%; swing stop −40% / target +80%. The thres
 | Flag | Meaning |
 |---|---|
 | `--agent rules` | Default. Rules only, no API calls. |
-| `--agent claude` | Rules, plus Claude (`claude-opus-5-5`, low effort) on conflicted rows only. Needs `pip install -r requirements.txt` and `ant auth login` or `ANTHROPIC_API_KEY`. Rules answer until Claude replies, the same row is asked again only when its numbers move, and a run is capped at 300 asks. If Claude errors or declines, the rules answer stands and the status line says why. |
+| `--agent claude` | Rules, plus Claude (`claude-opus-5-5`, low effort) on conflicted rows only. Needs `pip install -r requirements.txt` and `ant auth login` or `ANTHROPIC_API_KEY` (env var, or `ANTHROPIC_API_KEY=...` in a gitignored `.env` next to `xtracker.py`). Rules answer until Claude replies, the same row is asked again only when its numbers move, and a run is capped at 300 asks. If Claude errors or declines, the rules answer stands and the status line says why. |
 | `--agent off` | No Agent column. |
 | `--agent-model`, `--agent-effort` | Claude model and effort for `--agent claude`. |
 
