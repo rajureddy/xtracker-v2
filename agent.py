@@ -12,6 +12,8 @@ TraderGrader rank, which nudges a borderline score but never overrides a contrac
   3. Conflicts    -> where the contract's own signals disagree (high Conf against the trend,
                      mid Conf with strong momentum), Claude makes the call if enabled
                      (--agent claude); otherwise a conservative rule decides.
+  4. Time window  -> a 0DTE TAKE (rules or Claude) before 10:00 ET or from the 16:00 ET close
+                     is held at WATCH.
 
 Every decision carries a one-line reason and an entry / stop / target on the option premium.
 Decisions and their outcomes are logged under logs/ (see AgentLog) so `score_decisions.py`
@@ -24,10 +26,13 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime, time as clock
 from pathlib import Path
 from typing import Callable, Optional
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
 
 TAKE, WATCH, SKIP = "TAKE", "WATCH", "SKIP"
 ACTION_RANK = {TAKE: 3, WATCH: 2, SKIP: 1}
@@ -45,6 +50,9 @@ CHASE_0DTE = 0.60       # mark already +60% over the poster's entry
 CHASE_SWING = 0.80
 FAILING = -0.50         # mark already -50% under the poster's entry
 MIN_MARK = 0.05
+# 0DTE TAKEs are allowed only from TAKE_FROM_0DTE up to (not including) TAKE_UNTIL_0DTE, ET.
+TAKE_FROM_0DTE = clock(10, 0)
+TAKE_UNTIL_0DTE = clock(16, 0)
 # Plan on the option premium.
 STOP_0DTE, TARGET_0DTE = 0.30, 0.50     # -30% / +50%
 STOP_SWING, TARGET_SWING = 0.40, 0.80   # -40% / +80%
@@ -134,6 +142,7 @@ class Decision:
     source: str = "rules"          # rules | claude | rules (claude pending) | rules (claude off)
     score: Optional[int] = None    # Conf after the TG nudge
     conflict: str = ""             # why the rules disagreed (sent to Claude), if they did
+    held: bool = False             # a TAKE held at WATCH by the 0DTE time window
 
     def view(self) -> dict:
         return dict(action=self.action, reason=self.reason, entry=self.entry, stop=self.stop,
@@ -228,6 +237,20 @@ def decide_rules(f: Facts) -> Decision:
         action = WATCH
         bits.append("extended since the post, wait for a pullback")
     return Decision(action, ", ".join(bits), entry, stop, target, score=score, conflict=conflict)
+
+
+def time_gate(f: Facts, d: Decision, asof: datetime) -> Decision:
+    """Hold a 0DTE TAKE at WATCH outside the allowed window. Returns a copy: d may be Claude's cached answer."""
+    if d.action != TAKE or not f.is_0dte:
+        return d
+    t = (asof.astimezone(ET) if asof.tzinfo else asof).time()
+    if t < TAKE_FROM_0DTE:
+        why = f"no 0DTE TAKE before {TAKE_FROM_0DTE:%H:%M} ET"
+    elif t >= TAKE_UNTIL_0DTE:
+        why = "market closed, no 0DTE TAKE"
+    else:
+        return d
+    return replace(d, action=WATCH, reason=f"{why} ({d.reason})", held=True)
 
 
 # ----------------------------------------------------------------- Claude for judgment calls
@@ -469,6 +492,8 @@ class AgentLog:
         if not live:
             return
         oc = self.outcomes.get(key)
+        if oc is None and d.held:
+            return   # start the outcome when the window opens, so a released TAKE is scored as a TAKE
         if oc is None and d.entry and d.stop and d.target:
             self.outcomes[key] = Outcome(d.action, d.source, now, f.conf, f.tg_rank, f.tg_band, f.is_0dte,
                                          d.entry, d.stop, d.target, f.mark, f.mark, f.mark)
@@ -507,7 +532,7 @@ class TradeAgent:
         n = f"agent: Claude {self.judge.model}, {self.judge.calls} asks"
         return n + (f" · {self.judge.note}" if self.judge.note else "")
 
-    def decide(self, key: tuple, f: Facts) -> Decision:
+    def decide(self, key: tuple, f: Facts, asof: Optional[datetime] = None) -> Decision:
         d = decide_rules(f)
         if d.conflict:   # only set when no hard rule fired
             if self.judge is not None:
@@ -516,6 +541,8 @@ class TradeAgent:
                     d = got
                 else:
                     d.source = "rules (claude pending)"
+        if asof is not None:
+            d = time_gate(f, d, asof)
         self.latest[key] = d
         return d
 
@@ -524,7 +551,7 @@ class TradeAgent:
         for r in rows:
             key = key_fn(r)
             f = facts_fn(r)
-            d = self.decide(key, f)
+            d = self.decide(key, f, asof)
             r["decision"] = d
             if log and self.log is not None:
                 self.log.record(key, f, d, asof, getattr(r.get("first"), "url", "") or "")
