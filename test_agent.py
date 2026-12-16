@@ -165,6 +165,44 @@ ag4.decide(key, f)
 wait(err)
 check("API error keeps the rules answer and notes it", "network down" in ag4.note, ag4.note)
 
+# ---- 0DTE time window: TAKE only 10:00-16:00 ET
+def at(h, m, s=0):
+    return NOW.replace(hour=h, minute=m, second=s)
+
+
+rag = TradeAgent("rules")
+swing = facts(is_0dte=False, expiry="2026-11-20")
+d = rag.decide(key, facts(), at(9, 59, 59))
+check("0DTE TAKE at 09:59:59 -> held at WATCH, plan kept",
+      d.action == WATCH and d.held and "before 10:00" in d.reason and d.entry == 1.5, d)
+check("0DTE TAKE at 10:00 is allowed", rag.decide(key, facts(), at(10, 0)).action == TAKE)
+check("0DTE TAKE at 15:59:59 is allowed", rag.decide(key, facts(), at(15, 59, 59)).action == TAKE)
+d = rag.decide(key, facts(), at(16, 0))
+check("0DTE TAKE at 16:00 -> held at WATCH", d.action == WATCH and d.held and "closed" in d.reason, d)
+check("window is ET whatever the clock's zone",
+      rag.decide(key, facts(), at(9, 50).astimezone(ZoneInfo("UTC"))).action == WATCH)
+check("swing TAKE ignores the window", all(rag.decide(key, swing, t).action == TAKE for t in (at(9, 45), at(16, 5))))
+d = rag.decide(key, facts(conf=40), at(9, 45))
+check("0DTE SKIP stays SKIP outside the window", d.action == SKIP and not d.held, d)
+d = ag.decide(key, f, at(9, 45))
+check("Claude's 0DTE TAKE is held too", d.action == WATCH and d.held and d.source == "claude", d)
+d = ag.decide(key, f, at(10, 5))
+check("Claude's TAKE comes back when the window opens", d.action == TAKE and not d.held, d)
+
+with tempfile.TemporaryDirectory() as td:
+    gag = TradeAgent("rules", Path(td), NOW.date())
+    row = {}
+    run = lambda t, mark: gag.decide_rows([row], lambda r: facts(mark=mark), lambda r: key, t)
+    run(at(9, 50), 1.5)
+    check("held TAKE does not start an outcome", key not in gag.log.outcomes)
+    run(at(10, 0), 1.6)
+    oc = gag.log.outcomes.get(key)
+    check("released TAKE is scored as a TAKE from its 10:00 mark",
+          oc is not None and oc.action == TAKE and oc.entry == 1.6, oc)
+    run(at(16, 1), 1.7)
+    check("after the close the row shows WATCH but its outcome keeps the TAKE",
+          row["decision"].held and gag.log.outcomes[key].action == TAKE, row)
+
 # ---- logging and outcomes
 with tempfile.TemporaryDirectory() as td:
     log = AgentLog(Path(td), NOW.date())
