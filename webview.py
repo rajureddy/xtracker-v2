@@ -150,6 +150,38 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
 .empty{padding:12px;color:var(--dim);font-size:13px;margin:0}
 #st{color:var(--faint);font-size:11px;letter-spacing:.04em;margin:0}
 .foot{color:var(--faint);font-size:11px;letter-spacing:.04em;max-width:80ch}
+[hidden]{display:none!important}
+.pulse{padding:14px;display:grid;gap:14px}
+.pulse h2{font-family:var(--head);font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--amber);margin:0 0 6px}
+.flow .meta{color:var(--dim);font-size:12px;margin-bottom:4px}
+.flow .fh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.up-t{color:var(--up)}.dn-t{color:var(--down)}
+.flow svg{width:100%;height:134px;display:block}
+.pulse .ax{position:relative;height:16px;color:var(--faint);font-size:10px}
+.pulse .ax span{position:absolute;top:2px}
+.pulse .hit:hover{fill:rgba(57,255,136,.10)}
+.lg{display:flex;flex-wrap:wrap;gap:14px;color:var(--dim);font-size:11px;margin-top:4px}
+.lg i{display:inline-block;width:10px;height:10px;margin-right:5px;vertical-align:-1px;border-radius:2px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.card{border:1px solid var(--line2);background:var(--panel2);padding:10px 12px;display:grid;gap:6px;cursor:pointer}
+.card:hover{border-color:var(--amber)}
+.card .hd{display:flex;align-items:baseline;gap:8px}
+.card .tk{font-family:var(--head);font-weight:600;font-size:18px;color:#fff}
+.card .px{font-family:var(--num);font-size:17px;color:var(--dim)}
+.bias{margin-left:auto;font-family:var(--head);font-size:10px;font-weight:600;letter-spacing:.08em;padding:1px 6px;border:1px solid;text-shadow:none}
+.bias.bull{color:#03150b;background:var(--up);border-color:var(--up)}
+.bias.bear{color:#fff;background:#b52a2a;border-color:#ff4f4f}
+.bias.mixed{color:var(--gold);border-color:#5a5020}
+.split{display:flex;height:10px;gap:2px}
+.split span{border-radius:2px;min-width:2px}
+.split .c{background:var(--up)}.split .p{background:var(--down)}
+.cnt{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+.cnt b{font-family:var(--num);font-size:16px;font-weight:400;color:var(--ink)}
+.card svg{width:100%;height:34px;display:block}
+.card .stx{display:flex;flex-wrap:wrap;gap:4px}
+.card .stx span{font-size:11px;border:1px solid var(--line2);padding:0 5px;color:var(--ink)}
+.card .stx span.C{border-color:#1f6b40}.card .stx span.P{border-color:#6b1f1f}
+.card .ft{font-size:11px;color:var(--faint)}
 </style>
 </head>
 <body>
@@ -179,6 +211,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
       <div class="chips" id="layouts" role="group" aria-label="Layout">
         <button type="button" class="chip" data-l="list" aria-pressed="false">Complete list</button>
         <button type="button" class="chip" data-l="group" aria-pressed="true">Group by ticker</button>
+        <button type="button" class="chip" data-l="pulse" aria-pressed="false" title="One card per ticker: calls vs puts and how they built up over the day">Pulse</button>
       </div>
     </div>
   </div>
@@ -187,7 +220,8 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
   <p id="st"></p>
 
   <section class="panel" id="live-panel">
-    <div class="tw"><table class="dt"><thead><tr>
+    <div class="pulse" id="pulse" hidden></div>
+    <div class="tw" id="live-table"><table class="dt"><thead><tr>
       <th data-k="time">Time ET</th><th data-k="added">Added</th><th data-k="ticker">Ticker</th><th data-k="type">C/P</th><th data-k="strike">Strike</th>
       <th data-k="expiry">Expiry</th><th data-k="entry">Entry</th><th data-k="opt">Opt last/mid</th><th data-k="peak">Peak</th><th data-k="underlying">Undl</th>
       <th data-k="dist">Dist %</th><th data-k="posters">#Post</th><th data-k="conf">Conf</th><th data-k="agent" title="Take / Watch / Skip from the agent: contract numbers first, TraderGrader second. Advice only, never places orders.">Agent</th><th data-k="grade">TG</th><th>Poster(s)</th><th>Why / flags</th><th>Post</th>
@@ -203,14 +237,15 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
   </section>
 
   <p class="legend">TraderGrader · <span class="tg-badge tg-green">TG #</span> in the TG column + tinted row when listed · poster avatars when known (ingest or unavatar) · <span class="tg tg-green">green</span><span class="tg tg-orange">orange</span><span class="tg tg-yellow">yellow</span> handles. Edit tradergrader.json to add.</p>
-  <p class="foot">xtracker-v2 · watchlist desk · auto-refresh every __INT__s · not financial advice</p>
+  <p class="foot">xtracker-v2 · watchlist desk · auto-refresh every few seconds · not financial advice</p>
 </main>
 <script>
-let rows=[],flagged=[],sk="conf",asc=false,view="live",savedSort=null;
+let rows=[],flagged=[],sk="conf",asc=false,view="live",savedSort=null,pulseFocus=null;
+const TITLES={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts",swing:"Swing contracts",take:"Agent: Take"};
 const LAYOUT_KEY="xtracker-v2-layout";
 const KIND_KEY="xtracker-v2-kind";
 const ETF_TICKERS=new Set(["SPY","QQQ","IWM","SPX","SPXW","XSP","NDX","RUT","VIX","DIA","TQQQ","SQQQ","UVXY","VXX"]);
-let layout=(()=>{try{const v=localStorage.getItem(LAYOUT_KEY);return v==="list"||v==="group"?v:"group"}catch(e){return"group"}})();
+let layout=(()=>{try{const v=localStorage.getItem(LAYOUT_KEY);return v==="list"||v==="group"||v==="pulse"?v:"group"}catch(e){return"group"}})();
 let kind=(()=>{try{const v=localStorage.getItem(KIND_KEY);return v==="stocks"||v==="etfs"||v==="both"?v:"both"}catch(e){return"both"}})();
 const f=x=>x==null?"-":x;
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -241,8 +276,8 @@ function setView(v,redraw){
   const live=document.getElementById("live-panel"), fl=document.getElementById("flag-panel");
   const showLive=v==="live"||v==="all"||v==="top"||v==="swing"||v==="take", showFl=v==="flagged"||v==="all";
   live.hidden=!showLive; fl.hidden=!showFl;
-  const titles={flagged:"Flagged",all:"Watchlist",top:"Top traders",live:"Live contracts",swing:"Swing contracts",take:"Agent: Take"};
-  document.getElementById("title").textContent=titles[v]||"Live contracts";
+  pulseFocus=null;
+  document.getElementById("title").textContent=TITLES[v]||"Live contracts";
   syncLayoutChips();
   if(redraw!==false) draw();
 }
@@ -253,7 +288,7 @@ function setKind(k){
   draw();
 }
 function setLayout(l){
-  layout=l==="list"?"list":"group";
+  layout=l==="list"||l==="pulse"?l:"group";
   try{localStorage.setItem(LAYOUT_KEY,layout)}catch(e){}
   syncLayoutChips();
   draw();
@@ -354,8 +389,99 @@ function renderHorizon(parts,horizonLabel,list,showHorizon,showKindSplit){
     renderBucket(parts,"Stocks",stocks,showKindSplit);
   }
 }
+
+// ---- Pulse: per-ticker call/put balance + intraday flow. Each poster on a contract counts as one call. ----
+const BK_KEY="xtracker-v2-bucket", OPEN=9*60+30, CLOSE=16*60;
+let BK=(()=>{try{const v=+localStorage.getItem(BK_KEY);return [1,5,15].includes(v)?v:1}catch(e){return 1}})();
+function nowEtMin(){const [h,m]=new Date().toLocaleTimeString("en-GB",{timeZone:"America/New_York",hour12:false}).split(":");return (+h)*60+(+m)}
+function minOf(o){const m=/(\d{2}):(\d{2})$/.exec(String(o.added_sort||o.added||""));return m?(+m[1])*60+(+m[2]):null}
+// This row's own posters. o.posters is the whole contract's count, repeated on each of its callout-minute rows.
+function weight(o){return Math.max(1,(o.handles||[]).length)}
+function bucketsFor(list){
+  let lo=OPEN,hi=CLOSE;
+  for(const o of list){const m=minOf(o);if(m==null)continue;lo=Math.min(lo,m);hi=Math.max(hi,m+1)}
+  lo=Math.floor(lo/BK)*BK;hi=Math.ceil(hi/BK)*BK;
+  const n=Math.max(1,(hi-lo)/BK);
+  return{lo,n,c:new Array(n).fill(0),p:new Array(n).fill(0)};
+}
+function fillBuckets(b,list){
+  for(const o of list){const m=minOf(o);if(m==null)continue;
+    const i=Math.min(b.n-1,Math.max(0,Math.floor((m-b.lo)/BK)));
+    (o.type==="C"?b.c:b.p)[i]+=weight(o)}
+  return b;
+}
+const hhmm=m=>`${String(Math.floor(m/60)).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
+function flowSvg(b,h,axis){
+  const W=Math.max(260,b.n*14), pad=0, mid=(h-pad)/2, max=Math.max(1,...b.c,...b.p), bw=W/b.n;
+  const sc=v=>Math.max(2,v/max*(mid-2));
+  let ax="", g=`<line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--line2)" stroke-width="1"/>`;
+  for(let i=0;i<b.n;i++){
+    const gap=bw>6?2:bw>3?1:0, x=i*bw+gap/2, w=Math.max(1,bw-gap), c=b.c[i], p=b.p[i], t0=b.lo+i*BK;
+    if(c)g+=`<rect x="${x}" y="${mid-1-sc(c)}" width="${w}" height="${sc(c)}" rx="2" fill="var(--up)"/>`;
+    if(p)g+=`<rect x="${x}" y="${mid+1}" width="${w}" height="${sc(p)}" rx="2" fill="var(--down)"/>`;
+    if(c||p)g+=`<rect class="hit" x="${i*bw}" y="0" width="${bw}" height="${h-pad}" fill="transparent"><title>${hhmm(t0)}–${hhmm(t0+BK)} ET · ${c} call${c===1?"":"s"} · ${p} put${p===1?"":"s"}</title></rect>`;
+    if(axis&&t0%60===0)ax+=`<span style="left:${(i/b.n*100).toFixed(2)}%">${hhmm(t0)}</span>`;
+  }
+  const nm=nowEtMin();
+  if(postedToday({added_sort:todayEt()})&&nm>=b.lo&&nm<=b.lo+b.n*BK){const nx=(nm-b.lo)/BK*bw;g+=`<line x1="${nx}" x2="${nx}" y1="0" y2="${h-pad}" stroke="var(--cyan)" stroke-width="${Math.max(1,W/700)}" stroke-dasharray="3 3" opacity=".7"><title>now ${hhmm(nm)} ET</title></line>`}
+  return `<svg viewBox="0 0 ${W} ${h}" preserveAspectRatio="none" role="img" aria-label="calls above the line, puts below, per ${BK} min">${g}</svg>`+(axis?`<div class="ax">${ax}</div>`:"");
+}
+function biasOf(c,p){const t=c+p;if(!t)return["mixed","—"];const n=(c-p)/t;
+  return n>=.33?["bull","BULLISH"]:n<=-.33?["bear","BEARISH"]:["mixed","MIXED"]}
+let pulseHtml="";
+function drawPulse(list){
+  const el=document.getElementById("pulse");
+  if(!list.length){el.innerHTML=pulseHtml="";return}
+  const timed=list.filter(postedToday);
+  const nt=new Set(timed.map(o=>(o.ticker||"?").toUpperCase())).size;
+  const all=fillBuckets(bucketsFor(timed),timed);
+  const C=all.c.reduce((a,b)=>a+b,0), P=all.p.reduce((a,b)=>a+b,0), [bc,bl]=biasOf(C,P);
+  const by={};for(const o of list){const t=(o.ticker||"?").toUpperCase();(by[t]||(by[t]=[])).push(o)}
+  const groups=Object.entries(by).map(([t,items])=>{
+    let c=0,p=0;const handles=new Set(),strikes={};
+    for(const o of items){const w=weight(o);if(o.type==="C")c+=w;else p+=w;
+      for(const m of (o.marks||[]))handles.add(m.handle);for(const h of (o.handles||[]))handles.add(h);
+      const k=`${o.strike}${o.type}`;strikes[k]=(strikes[k]||0)+w}
+    const top=Object.entries(strikes).sort((a,b)=>b[1]-a[1]).slice(0,5);
+    const last=items.map(o=>o.added_sort||"").sort().pop()||"";
+    const und=items.find(o=>o.underlying!=null);
+    return{t,items,c,p,n:c+p,handles:handles.size,best:Math.max(...items.map(o=>o.conf??0)),
+      take:items.filter(o=>o.agent&&o.agent.action==="TAKE").length,top,last:last.slice(11),und:und?und.underlying:null}});
+  groups.sort((a,b)=>b.n-a.n||b.best-a.best||a.t.localeCompare(b.t));
+  const nm=nowEtMin(), recent=timed.filter(o=>{const m=minOf(o);return m!=null&&nm-m>=0&&nm-m<15});
+  const rc=recent.filter(o=>o.type==="C").reduce((a,o)=>a+weight(o),0), rp=recent.filter(o=>o.type!=="C").reduce((a,o)=>a+weight(o),0);
+  const bkChips=[1,5,15].map(v=>`<button type="button" class="chip bk" data-bk="${v}" aria-pressed="${v===BK}">${v} min</button>`).join("");
+  const flow=timed.length?`<div class="flow"><div class="fh"><h2>Call / put flow · every ${BK} min</h2><div class="chips">${bkChips}</div></div>
+    <div class="meta"><span class="bias ${bc}" style="margin:0 8px 0 0">${bl}</span>${C} calls · ${P} puts today across ${nt} ticker${nt===1?"":"s"}
+      · last 15 min: <span class="up-t">${rc} call${rc===1?"":"s"}</span> / <span class="dn-t">${rp} put${rp===1?"":"s"}</span></div>
+    ${flowSvg(all,134,true)}
+    <div class="lg"><span><i style="background:var(--up)"></i>calls (above the line)</span><span><i style="background:var(--down)"></i>puts (below the line)</span><span><i style="background:var(--cyan)"></i>now</span><span>hover a bar for counts · each poster counts once</span></div></div>`:"";
+  const cards=groups.map(g=>{
+    const [cls,lab]=biasOf(g.c,g.p);
+    const tl=g.items.filter(postedToday);
+    const mini=tl.length?flowSvg(fillBuckets(bucketsFor(timed),tl),34,false):"";
+    const cc=g.best>=75?"hi":g.best>=50?"mid":"lo";
+    return `<div class="card" data-t="${esc(g.t)}" title="Click to open ${esc(g.t)} contracts in the table">
+      <div class="hd"><span class="tk">${esc(g.t)}</span><span class="px">${g.und==null?"":g.und}</span><span class="bias ${cls}">${lab}</span></div>
+      <div class="split">${g.c?`<span class="c" style="flex:${g.c}"></span>`:""}${g.p?`<span class="p" style="flex:${g.p}"></span>`:""}</div>
+      <div class="cnt"><span><b>${g.c}</b> calls</span><span><b>${g.p}</b> puts</span></div>
+      ${mini}
+      <div class="stx">${g.top.map(([k,v])=>`<span class="${k.slice(-1)}">${esc(k)}${v>1?" ×"+v:""}</span>`).join("")}</div>
+      <div class="ft">${g.handles} poster${g.handles===1?"":"s"} · best conf <span class="${cc}">${g.best}</span>${g.take?` · <span class="hi">${g.take} TAKE</span>`:""}${g.last?` · last ${esc(g.last)}`:""}</div>
+    </div>`}).join("");
+  const html=flow+`<div><h2>By ticker · most posted first</h2><div class="cards">${cards}</div></div>`;
+  if(html===pulseHtml)return;  // unchanged: keep the DOM so tooltips and clicks survive the refresh
+  el.innerHTML=pulseHtml=html;
+  el.querySelectorAll(".chip.bk").forEach(b=>b.onclick=()=>{BK=+b.dataset.bk;try{localStorage.setItem(BK_KEY,BK)}catch(e){}draw()});
+  el.querySelectorAll(".card").forEach(c=>c.onclick=()=>{pulseFocus=c.dataset.t;setLayout("group")});
+}
 function draw(){
-const shown=visibleRows();
+let shown=visibleRows();
+const pulse=layout==="pulse";
+document.getElementById("pulse").hidden=!pulse;
+document.getElementById("live-table").hidden=pulse;
+document.getElementById("title").textContent=pulseFocus&&!pulse?pulseFocus+" contracts":(TITLES[view]||"Live contracts");
+if(pulseFocus)shown=shown.filter(o=>(o.ticker||"").toUpperCase()===pulseFocus);
 const empty=document.getElementById("empty");
 empty.hidden=shown.length>0;
 const emptyMsg=()=>{
@@ -365,6 +491,7 @@ const emptyMsg=()=>{
   return kind==="etfs"?"No ETF / index contracts yet.":kind==="stocks"?"No stock contracts yet.":"No live contracts with a real strike and call/put.";
 };
 empty.textContent=emptyMsg();
+if(pulse){drawPulse(shown);return}
 document.querySelectorAll("th[data-k]").forEach(th=>th.classList.toggle("sort-on",th.dataset.k===sk));
 const parts=[];
 renderHorizon(parts,view==="swing"?"Swing":"0DTE",shown,false,kind==="both");
@@ -389,7 +516,7 @@ document.getElementById("fb").innerHTML=list.map(o=>{
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;asc=(sk==k)?!asc:false;sk=k;draw()});
 document.querySelectorAll("#filters .chip").forEach(ch=>ch.onclick=()=>setView(ch.dataset.f));
 document.querySelectorAll("#kinds .chip").forEach(ch=>ch.onclick=()=>setKind(ch.dataset.kind));
-document.querySelectorAll("#layouts .chip").forEach(ch=>ch.onclick=()=>setLayout(ch.dataset.l));
+document.querySelectorAll("#layouts .chip").forEach(ch=>ch.onclick=()=>{pulseFocus=null;setLayout(ch.dataset.l)});
 async function load(){try{const j=await (await fetch("/api/table",{cache:"no-store"})).json();
 if(j.build&&j.build!=="__BUILD__"){location.reload();return}
 rows=j.rows||[];flagged=j.flagged||[];
@@ -410,7 +537,7 @@ document.getElementById("sum").innerHTML=`
 <div class="kpi"><span class="k">Flagged</span><span class="v mid">${s.flagged||0}</span></div>`;
 document.getElementById("st").textContent=(j.status||"")+" · fetched "+new Date().toLocaleTimeString();draw();drawFlagged(flagged)}
 catch(e){document.getElementById("st").textContent="fetch error: "+e}}
-setView("live",false);load();setInterval(load,__INT__*1000);
+setView("live",false);load();setInterval(load,Math.min(__INT__,3)*1000);
 </script>
 </body></html>"""
 

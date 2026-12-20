@@ -201,7 +201,7 @@ Useful flags:
 | `--plugin` | Extension ingest only (default path for v2) |
 | `--now` | Ignore market hours |
 | `--port 8081` | UI + ingest port |
-| `--interval 30` | Table refresh seconds |
+| `--interval 30` | Quote and score refresh seconds (the web page polls for new data every 3s, or faster if this is lower) |
 | `--quotes robinhood\|yahoo` | Quote source |
 | `--agent rules\|claude\|off` | Take / Watch / Skip advice (see Agent above) |
 | `--fresh` | Wipe today’s CSV and start empty |
