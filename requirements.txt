@@ -2,3 +2,4 @@ rich>=13.7
 yfinance>=0.2.50
 requests>=2.31
 anthropic>=2.17
+python-dotenv>=1.0
