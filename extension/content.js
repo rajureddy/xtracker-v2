@@ -1,4 +1,4 @@
-// Runs on x.com. On /notifications it reads alerts; on /home or /i/timeline the feed.
+// Runs on x.com. On /notifications it reads alerts and opens the bell bundle; on /home or /i/timeline the feed.
 // Results go to chrome.storage.local; background.js POSTs new rows to xtracker-v2.
 const MAX_POSTS = 500;
 let refreshTimer = null;
@@ -45,9 +45,18 @@ function parseTweet(a) {
   };
 }
 
+// Posts from accounts with the bell on arrive as one summary row ("New post notifications
+// for OX and 7 others") with no post text or link. The posts are only on the page that row
+// opens, an /i/timeline that X serves only when reached by clicking it (loading the URL
+// redirects to /home). refresh() opens it; the summary row itself is not a post.
+const BELL_BUNDLE = /^new post notifications? for\b/i;
+const bellBundle = () =>
+  [...document.querySelectorAll('article[data-testid="notification"]')]
+    .find((n) => BELL_BUNDLE.test(clean(n.innerText)));
+
 function parseNotification(n) {
   const label = clean(n.innerText);
-  if (!label) return null;
+  if (!label || BELL_BUNDLE.test(label)) return null;
   const link = n.querySelector('a[href*="/status/"]');
   const href = link?.getAttribute("href") || "";
   const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
@@ -119,14 +128,31 @@ function refresh() {
   const p = page();
   if (!p) return;
   window.scrollTo({ top: 0 });
-  if (p === "home" || p === "timeline") {
+  const notificationsLink = () => document.querySelector('[data-testid="AppTabBar_Notifications_Link"]');
+  if (p === "home") {
     const pill = [...document.querySelectorAll('button, [role="button"]')]
       .find((b) => /^show \d+\+? posts?$/i.test(b.innerText.trim()));
     if (pill) pill.click();
-    else if (p === "home") document.querySelector('[data-testid="AppTabBar_Home_Link"]')?.click();
+    else document.querySelector('[data-testid="AppTabBar_Home_Link"]')?.click();
+  } else if (p === "timeline") {
+    // A reload sends /i/timeline to /home, so go back to notifications; the next
+    // refresh opens the bell bundle again with its newest posts.
+    const link = notificationsLink();
+    if (link) link.click();
     else { location.reload(); return; }
   } else {
-    document.querySelector('[data-testid="AppTabBar_Notifications_Link"]')?.click();
+    const bundle = bellBundle();
+    if (bundle) {
+      // Open the bell bundle, read its posts, then return to notifications.
+      bundle.click();
+      setTimeout(async () => {
+        await scan();
+        if (page() === "timeline") notificationsLink()?.click();
+        setTimeout(scan, 4000);
+      }, 4000);
+      return;
+    }
+    notificationsLink()?.click();
   }
   setTimeout(scan, 4000);
 }

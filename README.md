@@ -180,6 +180,8 @@ Without Robinhood, start with `--quotes yahoo` (delayed).
 
 The extension follows the X account signed into that Chrome profile. Switch login, and the feed changes with it.
 
+For traders you turned post notifications (the bell) on for, use **x.com/notifications**. X bundles their posts into one "New post notifications for … and N others" row with no post text, so on each refresh the extension opens that row (an `x.com/i/timeline` page X only serves from the click; loading it directly lands on Home), reads the posts there, and returns to notifications. That page shows only the newest few posts, so keep the refresh interval short.
+
 ## Run
 
 ```powershell
