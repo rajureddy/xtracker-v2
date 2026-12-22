@@ -312,6 +312,23 @@ def _potential_why(clean: str) -> Optional[str]:
     return "trade idea with a trigger, not an entered call"
 
 
+# "Failing to break out ... is going to set up another entry into the $QQQ 667P 668P":
+# an entry that may come later, not one the poster took.
+RE_FUTURE_ENTRY = re.compile(
+    r"\b(?:will|would|could|may|might|can|going to|gonna|likely to)\s+(?:(?:likely|probably|then|also)\s+)?"
+    r"set\s?up\s+(?:(?:an|a|another|the|our|my|your|new|next|nice|good|great)\s+){0,3}(?:re-?)?entr(?:y|ies)\b",
+    re.I,
+)
+RE_TOOK_TRADE = re.compile(r"\b(?:took|bought|bot|entered|grabbed|add(?:ed|ing)|filled)\b", re.I)
+
+
+def _future_entry_why(clean: str) -> Optional[str]:
+    """Only for posts with no fill price: a real call may still discuss the next setup."""
+    if RE_FUTURE_ENTRY.search(clean) and not RE_TOOK_TRADE.search(clean):
+        return "possible later entry, not an entered call"
+    return None
+
+
 def _is_prior_gain(clean: str) -> bool:
     """Past results / day performance boards — omit entirely (not live, not flagged)."""
     if (RE_PRIOR_GAIN.search(clean) or RE_CALL_FOR_PCT.search(clean) or RE_COMMA_PCT.search(clean)
@@ -461,6 +478,11 @@ def analyze_post(text: str, posted_at: datetime, handle: str = "", author_id: st
         flagged.append(_note("flow", f"options flow, not the poster's trade: {contracts}",
                              raw, posted_at, handle, author_id, post_id))
         return [], flagged
+    if out and not any(c.entry is not None for c in out):
+        why_future = _future_entry_why(clean)
+        if why_future:
+            flagged.append(_note("potential", why_future, raw, posted_at, handle, author_id, post_id))
+            return [], flagged
     return out, flagged
 
 

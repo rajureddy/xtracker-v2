@@ -40,6 +40,11 @@ CASES = [
     ("$mu 740c 4th 15.80 HOW TO BUY A DIP 101", ("MU", "C", 740, "11/04", 15.8)),
     ("I'm in $SPX 7340 puts but don't really love it my AVG is 6.00 on these", ("SPX", "P", 7340, "0DTE?", 6.0)),
 ]
+CASES += [
+    # Mentions a later setup, but the poster has a fill or says they took it: stays live
+    ("$QQQ 682C 681C 1.10 - 1.20 fill   Failing to break above will set up another entry into puts", ("QQQ", "C", 682, "0DTE?", 1.10)),
+    ("Took $SPY 700 puts. A bounce will set up another entry", ("SPY", "P", 700, "0DTE?", None)),
+]
 NEG = ["$TSLA 395C 10/30 | $1.18 → $4.35 | +269%", "EXIT ALERT $SPX $7785C 10/30/26 @ $0.20", "GM! Happy Friday $SPY $QQQ",
        "1,700 stocks are down 2% or more today", "$AIOK update; $31.09 NHOD",
        "Weekly Recap: $SPY 763P | 1,050% $SPY 770C | 600%",
@@ -68,6 +73,12 @@ FLAGGED = [
     ("$TWLO Trade Idea: November 6th 210C. Trigger: 206.91 Target: 215.79 Stop: 202. If you see a first move down tomorrow, wait one more day.", "potential"),
     ("$TSLA Trade Idea: Nov 6 410C. Trigger: 400. Targets: 410, 414. Stop: 395. Calls can work above 400 this week.", "potential"),
     ("$QQQ Trade Idea: Nov 5 700C. Trigger: 693. Target: 700. Stop: 690. If QQQ can hold 685 and reclaim 700 a bottom should form.", "potential"),
+    # 2026-12-22: a setup that may come later, no fill
+    ("This could make $220 - $300 even $500+ $QQQ   Not advice of any kind.   Failing to break out over 668.60–671 "
+     "is going to set up another entry into the $QQQ 667P 668P", "potential"),
+    ("$QQQ immediate move to the upside. It is extremely important to break out through $175 and $200+ on the 682 call, "
+     "or it is likely that will be the area to exit. It’ll also correlate to a breakout through 683 to target into  "
+     "warning if this area fails, it will set up an entry into…", "potential"),
     # 2026-12-02: a lowercase word before the strike is not a ticker
     ("added 743C @.16 lotto size ; looking for potential range day", "no-strike"),
     # Flow reports stay flagged even when a size looks like a fill

@@ -18,7 +18,7 @@ Local desk at **http://127.0.0.1:8081**:
 |---|---|
 | **Live** | Live option contracts only (parsed call/put + strike). Default view. |
 | **Top** | Same table, but only rows where a poster is on the TraderGrader **green** list. Sorts by TG rank (best first). |
-| **Flagged** | Posts that are **not** live calls: no real strike, two outcomes / conditional, a trade idea that was never entered, or an options-flow report (someone else's "$4.9M of puts at the ask", no entry from the poster). Not scored. |
+| **Flagged** | Posts that are **not** live calls: no real strike, two outcomes / conditional, a trade idea that was never entered, a setup for a possible later entry ("is going to set up another entry into the 667P", no fill), or an options-flow report (someone else's "$4.9M of puts at the ask", no entry from the poster). Not scored. |
 | **All** | Live contracts and flagged notes together. |
 | **Both** | Show ETFs/indexes and stocks in one table (two sections when Both is on). |
 | **Stocks** | Only single-name tickers (MU, NVDA, AAPL, …). |
