@@ -15,9 +15,11 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, time as dtime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 STATE = {"payload": {"rows": [], "summary": {}, "asof": "", "status": "starting", "flagged": []}}
 _LOCK = threading.Lock()
@@ -28,16 +30,60 @@ _SECRET = ""
 _BUILD = str(int(time.time()))
 
 
+# What the Chrome extension last reported about reading posts (epoch seconds).
+ET = ZoneInfo("America/New_York")
+FEED_START, FEED_END = dtime(9, 0), dtime(16, 0)   # weekdays ET; outside this a quiet feed is normal
+FEED_QUIET = 180
+_FEED = {"watch": False, "started": 0.0, "contact": 0.0, "last_read": 0.0, "running": True, "seconds": 30}
+
+
+def note_feed(feed, now: float | None = None):
+    """Record the "feed" object the extension sends with every ingest and heartbeat."""
+    if not isinstance(feed, dict):
+        return
+    now = time.time() if now is None else now
+    num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+    with _LOCK:
+        _FEED["contact"] = now
+        _FEED["last_read"] = max(_FEED["last_read"], min(num(feed.get("lastRead")) / 1000, now))
+        _FEED["running"] = feed.get("running") is not False
+        _FEED["seconds"] = num(feed.get("seconds")) or 30
+
+
+def feed_warning(now: float | None = None) -> str:
+    """Dashboard warning when posts stopped being read, else "". Caller holds _LOCK."""
+    f, now = _FEED, time.time() if now is None else now
+    d = datetime.fromtimestamp(now, ET)
+    if not f["watch"] or d.weekday() >= 5 or not FEED_START <= d.time() < FEED_END:
+        return ""
+    opened = d.replace(hour=FEED_START.hour, minute=FEED_START.minute, second=0, microsecond=0).timestamp()
+    if now - max(f["last_read"], f["started"], opened) < max(FEED_QUIET, f["seconds"] * 2 + 60):
+        return ""
+    if f["last_read"]:
+        r = datetime.fromtimestamp(f["last_read"], ET)
+        when = f"since {r:%I:%M %p}".replace("since 0", "since ") + ("" if r.date() == d.date() else f" on {r:%b %d}")
+        msg = f"No posts read {when} ET."
+    else:
+        msg = "No posts read yet."
+    if now - f["contact"] > FEED_QUIET:
+        return msg + " The Chrome extension is not responding: check that Chrome is open and the extension is on."
+    if not f["running"]:
+        return msg + " The extension is stopped: open its viewer and press Start."
+    return msg + " X may be blank; its tab reloads by itself. If this stays, open the X tab and press F5."
+
+
 def publish(payload: dict):
     with _LOCK:
         STATE["payload"] = payload
 
 
-def set_ingest_handler(cb: Callable[[list], dict] | None, secret: str = "", clear_cb: Callable[[], dict] | None = None):
+def set_ingest_handler(cb: Callable[[list], dict] | None, secret: str = "", clear_cb: Callable[[], dict] | None = None,
+                       watch_feed: bool = False):
     """Register ingest (+ optional clear) callbacks for the Chrome extension / ops."""
     global _INGEST_CB, _CLEAR_CB, _SECRET
     _INGEST_CB = cb
     _CLEAR_CB = clear_cb
+    _FEED.update(watch=watch_feed, started=time.time())
     _SECRET = secret or os.environ.get("XTRACKER_INGEST_SECRET", "")
 
 
@@ -182,6 +228,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
 .card .stx span{font-size:11px;border:1px solid var(--line2);padding:0 5px;color:var(--ink)}
 .card .stx span.C{border-color:#1f6b40}.card .stx span.P{border-color:#6b1f1f}
 .card .ft{font-size:11px;color:var(--faint)}
+#feedwarn{margin:0 0 12px;padding:8px 12px;border:1px solid var(--down);color:var(--down);font-weight:600}
 </style>
 </head>
 <body>
@@ -216,6 +263,7 @@ a{color:var(--cyan);text-decoration:none}a:hover{color:var(--amber2);text-decora
     </div>
   </div>
 
+  <p id="feedwarn" role="alert" hidden></p>
   <div class="kpis" id="sum"></div>
   <p id="st"></p>
 
@@ -520,6 +568,7 @@ document.querySelectorAll("#layouts .chip").forEach(ch=>ch.onclick=()=>{pulseFoc
 async function load(){try{const j=await (await fetch("/api/table",{cache:"no-store"})).json();
 if(j.build&&j.build!=="__BUILD__"){location.reload();return}
 rows=j.rows||[];flagged=j.flagged||[];
+const fw=document.getElementById("feedwarn"),warn=j.feed_warning||"";if(fw.textContent!==warn)fw.textContent=warn;fw.hidden=!warn;
 document.getElementById("asof").textContent="as of "+(j.asof||"—")+" ET";const s=j.summary||{};
 document.getElementById("sum").innerHTML=`
 <div class="kpi"><span class="k">Posts</span><span class="v">${s.posts||0}</span></div>
@@ -591,7 +640,8 @@ def serve(port=8081, interval=30, host="127.0.0.1"):
             path = urlparse(self.path).path
             if path.startswith("/api/table"):
                 with _LOCK:
-                    body, ct = json.dumps({**STATE["payload"], "build": _BUILD}).encode(), "application/json"
+                    body, ct = json.dumps({**STATE["payload"], "build": _BUILD,
+                                       "feed_warning": feed_warning()}).encode(), "application/json"
             elif path in ("/", "/index.html"):
                 body, ct = page, "text/html; charset=utf-8"
             else:
@@ -646,6 +696,8 @@ def serve(port=8081, interval=30, host="127.0.0.1"):
             except json.JSONDecodeError:
                 self._json(400, {"error": "invalid json"})
                 return
+            if isinstance(data, dict):
+                note_feed(data.get("feed"))
             posts = data.get("posts") if isinstance(data, dict) else None
             if posts is None and isinstance(data, list):
                 posts = data

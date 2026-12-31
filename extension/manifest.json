@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "X Tracker v2 Scrape",
-  "version": "2.0",
-  "description": "Scrapes X notifications/timeline and pushes posts to local xtracker-v2 (127.0.0.1:8081).",
+  "version": "2.3",
+  "description": "Reads posts from X Home or your bell notifications and pushes them to local xtracker-v2 (127.0.0.1:8081).",
   "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://x.com/*",

@@ -11,7 +11,7 @@ function cell(tr, cls, content) {
 
 function render(st) {
   const {
-    posts = {}, running = false, seconds = 30, lastScan, debug,
+    posts = {}, running = false, seconds = 30, lastScan, debug, lastRead,
     pendingSync = [], lastSync, lastSyncError, lastSyncResult,
     syncEnabled = true, ingestUrl, ingestSecret
   } = st;
@@ -53,7 +53,8 @@ function render(st) {
     ? "No X tab detected: reload your x.com tab"
     : `X tab: ${debug.pageName} (${debug.path}), ${debug.count} items on screen`;
   $("status").textContent =
-    `${current.length} saved` + (lastScan ? ` · new at ${new Date(lastScan).toLocaleTimeString()}` : "") + ` · ${tab}`;
+    `${current.length} saved` + (lastScan ? ` · new at ${new Date(lastScan).toLocaleTimeString()}` : "") +
+    (lastRead ? ` · posts read ${new Date(lastRead).toLocaleTimeString()}` : "") + ` · ${tab}`;
 
   const syncEl = $("syncStatus");
   const pending = pendingSync.length;
@@ -66,7 +67,7 @@ function render(st) {
 
 async function load() {
   render(await chrome.storage.local.get([
-    "posts", "running", "seconds", "lastScan", "debug",
+    "posts", "running", "seconds", "lastScan", "debug", "lastRead",
     "pendingSync", "lastSync", "lastSyncError", "lastSyncResult",
     "syncEnabled", "ingestUrl", "ingestSecret"
   ]));

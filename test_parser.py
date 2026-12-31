@@ -1,6 +1,6 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from parser import analyze_post, parse_post
+from parser import analyze_post, drop_reason, parse_post
 T = datetime(2026, 10, 30, 10, 0, tzinfo=ZoneInfo("America/New_York"))
 CASES = [
     ("QQQ 694P 0DTE @1.14", ("QQQ", "P", 694, "0DTE", 1.14)),
@@ -20,8 +20,12 @@ CASES = [
     ("Today's free #0DTE — 9:41 AM ET  $QQQ CALL 695 · entry mid $3.98", ("QQQ", "C", 695, "0DTE", 3.98)),
     ("Adding more $INTC 0dte $68 C .30", ("INTC", "C", 68, "0DTE", 0.30)),
     ("$HOOD November 6th 86C @ 2.10", ("HOOD", "C", 86, "11/06", 2.10)),
-    ("ADDING HEAVY\n\n$TBBK\n20 NOV 26 $50\n$1.15", ("TBBK", "C", 50, "11/20", 1.15)),
-    ("SMALL ACCOUNT CHALLENGE\n$TBBK\n20 NOV 26 $50\n$1.10", ("TBBK", "C", 50, "11/20", 1.10)),
+    # Thousands comma in a dated strike (was read as strike 7 / 26)
+    ("$SPX 13 NOV 26 $7,680 CALL $7.50  INSIDE BAR  + EXTREMELY HIGH-RISK", ("SPX", "C", 7680, "11/13", 7.5)),
+    ("$NDX 17 NOV 26 $26,600 PUT $20.00  EXTREMELY HIGH-RISK SWING TRADE", ("NDX", "P", 26600, "11/17", 20.0)),
+    ("$spx 7175p@4", ("SPX", "P", 7175, "0DTE?", 4.0)),
+    # A size before "@" is not a second strike
+    ("$SPY 750C 10 @ .50", ("SPY", "C", 750, "0DTE?", 0.50)),
     ("$SPY  09 NOV 26 $716 PUT  $1.15  high risk", ("SPY", "P", 716, "11/09", 1.15)),
     # Prefer IBIT next to the strike; ignore later $BTC commentary; ".16 entry" past filler words
     ("Trade Alert IBIT $34C 11/24 Day Trade incase $BTC wants to wakeup .16 entry  @TraderGrader",
@@ -41,6 +45,14 @@ CASES = [
     ("I'm in $SPX 7340 puts but don't really love it my AVG is 6.00 on these", ("SPX", "P", 7340, "0DTE?", 6.0)),
 ]
 CASES += [
+    # 2026-12-31 misreads
+    ('$SPX 0DTE $7,500 PUT $2.40  HIGH-RISK LOTTERY TICKET TRADE', ('SPX', 'P', 7500, '0DTE', 2.4)),
+    ('12/10 $SPX 7,125c  @1 .65  100 CONTRACTS HERE', ('SPX', 'C', 7125, '12/10', 1.65)),
+    ('$QQQ 662C 663C 1.10 - .80 fill  Cut under 660  it’s likely another rejection will set up off of those areas until the 2nd half of the day', ('QQQ', 'C', 662, '0DTE?', 1.1)),
+    ('$SPY 734c Jan 5 @ 2.43  Either take profits on 1/2 OR move stops to breakeven/ trail', ('SPY', 'C', 734, '01/05/27', 2.43)),
+    ('$SPY MR SELL 723P @ 725.22 Scale 724.72 Target 719.29 Stop 729.17 NFA  @tradergrader', ('SPY', 'P', 723, '0DTE?', None)),
+    ("careful here, will post next play but just holding runners and grabbed a few $SPY 723C's off of that 720.93 tap", ('SPY', 'C', 723, '0DTE?', None)),
+    ('My zone I want back down to is around 715.5 => 716  Taking some lotto puts  $SPY 716P .75', ('SPY', 'P', 716, '0DTE?', 0.75)),
     # Mentions a later setup, but the poster has a fill or says they took it: stays live
     ("$QQQ 682C 681C 1.10 - 1.20 fill   Failing to break above will set up another entry into puts", ("QQQ", "C", 682, "0DTE?", 1.10)),
     ("Took $SPY 700 puts. A bounce will set up another entry", ("SPY", "P", 700, "0DTE?", None)),
@@ -60,9 +72,33 @@ NEG = ["$TSLA 395C 10/30 | $1.18 → $4.35 | +269%", "EXIT ALERT $SPX $7785C 10/
        "A member's $SPX 7400 puts off the 7417-7420 break this morning, using the team's levels: +$3,350 across 25 contracts.",
        "The $SPY 741c went green",
        "$94 into $380 $QQQ 669P   I hope you’re ready for what’s coming.",
-       "$260 $QQQ wow.   You have the plans for what needs to break out to confirm holding calls - careful here. "
-       "Otherwise anticipate an entry into the $QQQ 669P /668P"]
+       # "@" followed by a time or percent is not a strike@price
+       "$SPX 7335 @10:30 watch this level", "$SPY 725 @ 4pm close",
+       '$SPX puts $19.9 to $36.3 Kaboom   Almost 100%',
+       '$ES_F Bearish Bias    Trade: $SPX 7610p | 500%   Visual breakdown & Image  below',
+       'What a day!    $SPY 721 PUT worked beautifully in our favor   Another great move!',
+       "These are already way up  $SPY 700 Puts January 11th EXP  $78 => $160  Job's not finished but sell when you're happy",
+       "IT JUST DOUBLED   The Jan 29 $SPX 7,200 put was $51 on Christmas Eve, the morning I posted about hedging. Yesterday it was $77. Now it's $102.",
+       '$NVDA 132p $3.2 now  40% up  Take some profits!',
+       '$SPX Put Swing Update  Keep trailing your runners. “Free Money”  $SPX 6835p 1/8/2027 hit 5.00 as expected',
+       '$140 into $2,300+ $QQQ 650P',
+       'Someone on X bought 5,000 puts today',]
 FLAGGED = [
+    # 2026-12-31: wrongly dropped, or shown live
+    ('$META 707.5C Jan 4 · BULLISH  $53.4K · $2.67/contract  Bought Ask Breakeven $710.17 · Spot $697.58 · 4 DTE  Highly unusual bet: these calls keep getting bought at the ask.   Every sweep before the move →  https:// darkflow.pro/outcomes/v2 · #smartmoney', 'flow'),
+    ('$150 $QQQ nothing has changed unless this reclaims over 660. Another pushdown is setting up and should monitor for entry back into $QQQ 657P 656P cut if above 660', 'potential'),
+    ('$40 into $110 $QQQ 661P off of the rejection.   As long as support holds between 660–658  $QQQ 661C 660C or Monday exp .50 fill area', 'potential'),
+    ('$260 $QQQ wow.   You have the plans for what needs to break out to confirm holding calls - careful here. Otherwise anticipate an entry into the $QQQ 669P /668P', 'potential'),
+    ('$IONQ 33P Jan 8 · BEARISH  $40K · $1.66/contract  Bought Ask Breakeven $31.34 · Spot $33.23 · 8 DTE  Smaller buyer still paid the ask', 'flow'),
+    ('FLOW ALERT   $MU - $335K Put Buyer - 12/31 0DTE  $680P ATM, 1K contracts vs 2.12K OI, all on the ask', 'flow'),
+    ('1/8 $spy $699 put just came in for over a million    waterfall incoming', 'flow'),
+    ('Next test: the 7,250 Put Wall (-26 BILLION net GEX) right overhead $SPX', 'no-strike'),
+    ('$SPY just lost its 720 Put Wall   It sat right above it since noon', 'no-strike'),
+    # No C/P: flag it, never guess the side (first one: 2026-12-31 post)
+    ("$spx 7335@4🚩lotto", "no-side"),
+    ("SPX 7,335 @ .50", "no-side"),
+    ("ADDING HEAVY\n\n$TBBK\n20 NOV 26 $50\n$1.15", "no-side"),
+    ("SMALL ACCOUNT CHALLENGE\n$TBBK\n20 NOV 26 $50\n$1.10", "no-side"),
     ("$RKLB looks like an insane long-term opportunity. The estimates shown put 2026 revenue around $940M.", "no-strike"),
     ("$HOOD Trade Idea: November 6th 86C. Trigger: 85.28. This means we have a setup if price can defend and the dip gets bought. Below it is hands off for long.", "conditional"),
     ("$LLY Trade Idea: November 6th 1455C / 1400P. Bullish trigger 1449. Bearish trigger 1408. two plays, long/short.", "conditional"),
@@ -149,4 +185,9 @@ jan = [c.expiry_label for c in parse_post("$NVDA Jan '27 170C @ 19.40", T)]
 jan_ok = jan == ["Jan 27"]
 ok += jan_ok
 print("OK " if jan_ok else "BAD", "(Jan '27 expiry)", jan)
-print(f"{ok}/{len(CASES)+len(NEG)+len(FLAGGED)+7} passed")
+# Dropped posts say why
+why = [drop_reason(t) for t in ("GM! Happy Friday $SPY $QQQ", "$TSLA 395C 10/30 | $1.18 → $4.35", "RT @abc: SPY 700C", "$94 into $380 $QQQ 669P")]
+why_ok = why == ["no contract found", "recap or exit: 8 → $4", "repost", "past gain: $94 into $3"]
+ok += why_ok
+print("OK " if why_ok else "BAD", "(drop reasons)", why)
+print(f"{ok}/{len(CASES)+len(NEG)+len(FLAGGED)+8} passed")
