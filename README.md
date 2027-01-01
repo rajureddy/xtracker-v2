@@ -18,7 +18,7 @@ Local desk at **http://127.0.0.1:8081**:
 |---|---|
 | **Live** | Live option contracts only (parsed call/put + strike). Default view. |
 | **Top** | Same table, but only rows where a poster is on the TraderGrader **green** list. Sorts by TG rank (best first). |
-| **Flagged** | Posts that are **not** live calls: no real strike, two outcomes / conditional, a trade idea that was never entered, a setup for a possible later entry ("is going to set up another entry into the 667P", no fill), or an options-flow report (someone else's "$4.9M of puts at the ask", no entry from the poster). Not scored. |
+| **Flagged** | Posts that are **not** live calls: no real strike, a strike with no call or put (`$SPX 7335@4`; the side is never guessed), two outcomes / conditional, a trade idea that was never entered, a setup for a possible later entry ("is going to set up another entry into the 667P", no fill), or an options-flow report (someone else's "$4.9M of puts at the ask", or a flow-alert format such as "$6.10/contract · Bought Ask"), a gamma level ("720 Put Wall"), or a new setup mentioned after a past gain. Not scored. Posts that are neither live nor flagged are listed with the reason in `logs/dropped_<date>.csv`. |
 | **All** | Live contracts and flagged notes together. |
 | **Both** | Show ETFs/indexes and stocks in one table (two sections when Both is on). |
 | **Stocks** | Only single-name tickers (MU, NVDA, AAPL, …). |
@@ -117,8 +117,8 @@ The numbers under the title (Posts, Live calls, Contracts, Calls/Puts, Conf band
 
 ## What it does
 
-- Scrapes `x.com/home` or `x.com/notifications` from whoever is logged into Chrome (no X API token required in plugin mode)
-- Parses option calls vs flagged notes (trade ideas, conditionals, no real strike)
+- Reads posts from `x.com/home`, or your bell posts through `x.com/notifications`, from whoever is logged into Chrome (no X API token required in plugin mode)
+- Parses option calls vs flagged notes (trade ideas, conditionals, no real strike, no call/put)
 - Scores contracts with live quotes (Robinhood MCP or Yahoo)
 - Serves a watchlist at **http://127.0.0.1:8081**
 - Reloads today’s CSV on restart so a refresh is not a blank “fresh sync”
@@ -174,13 +174,17 @@ Without Robinhood, start with `--quotes yahoo` (delayed).
 
 1. Chrome → `chrome://extensions` → Developer mode → **Load unpacked**
 2. Select the `extension/` folder in this repo
-3. Keep an **x.com/home** or **x.com/notifications** tab open (logged in)
+3. Keep an **x.com/home** (Following) or **x.com/notifications** tab open (logged in)
 4. Open the extension viewer → **Start**
 5. Leave **Push to xtracker-v2** on (default `http://127.0.0.1:8081/api/ingest`)
 
 The extension follows the X account signed into that Chrome profile. Switch login, and the feed changes with it.
 
-For traders you turned post notifications (the bell) on for, use **x.com/notifications**. X bundles their posts into one "New post notifications for … and N others" row with no post text, so on each refresh the extension opens that row (an `x.com/i/timeline` page X only serves from the click; loading it directly lands on Home), reads the posts there, and returns to notifications. That page shows only the newest few posts, so keep the refresh interval short.
+On **x.com/home** the tab stays there and every post in the feed is read.
+
+On **x.com/notifications** only posts from accounts you turned the bell on for are read; other notifications (likes, replies, mentions) are ignored. X bundles bell posts into one "New post notifications for … and N others" row with no post text, so on each refresh the extension opens that row (an `x.com/i/timeline` page X only serves from the click; loading it directly lands on Home), reads the posts there, and stays on that page. To refresh, it goes to notifications for about 3 seconds and opens the row again. X keeps only the few posts near the screen in the page, so each refresh scrolls down until two screens in a row have nothing new (at most 10 screens), then returns to the top. Waits are timed by the extension's background worker, because Chrome runs a hidden or covered tab's own timers only about once a minute. A hidden tab may still not load posts while scrolling, so keep the X tab visible in its own window for the fastest and fullest reads.
+
+**If X goes blank:** after 2 minutes without a post on screen the extension reloads the page, then waits 5 and then 10 minutes between further tries in case X is limiting requests. On weekdays 09:00–16:00 ET the watchlist shows a red warning when no posts have been read for about 3 minutes, with the time of the last read. Posts that scrolled past during a break are not recovered.
 
 ## Run
 

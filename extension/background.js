@@ -35,14 +35,17 @@ chrome.windows.onRemoved.addListener((id) => {
   if (id === viewerId) viewerId = null;
 });
 
-async function flushPending() {
+// heartbeat: also contact the server with nothing to send, so the dashboard can tell
+// "no new posts" from "the X page stopped being read".
+async function flushPending(heartbeat = false) {
   const cfg = await chrome.storage.local.get([
-    "pendingSync", "syncEnabled", "ingestUrl", "ingestSecret", "lastSync", "lastSyncError"
+    "pendingSync", "syncEnabled", "ingestUrl", "ingestSecret",
+    "running", "seconds", "lastRead"
   ]);
   const enabled = cfg.syncEnabled !== false;
   if (!enabled) return;
   const pending = cfg.pendingSync || [];
-  if (!pending.length) return;
+  if (!pending.length && !heartbeat) return;
   const url = cfg.ingestUrl || DEFAULTS.ingestUrl;
   const headers = { "Content-Type": "application/json" };
   if (cfg.ingestSecret) headers["X-Ingest-Secret"] = cfg.ingestSecret;
@@ -52,7 +55,10 @@ async function flushPending() {
     const res = await fetch(url, {
       method: "POST",
       headers,
-      body: JSON.stringify({ posts: batch })
+      body: JSON.stringify({
+        posts: batch,
+        feed: { lastRead: cfg.lastRead || null, running: !!cfg.running, seconds: Number(cfg.seconds) || DEFAULTS.seconds }
+      })
     });
     const text = await res.text();
     let body = {};
@@ -65,7 +71,14 @@ async function flushPending() {
       return;
     }
     // Drop successfully attempted batch (accepted + duplicates are both "seen")
-    const rest = pending.slice(batch.length);
+    if (!batch.length) {
+      await chrome.storage.local.set({ lastSync: Date.now(), lastSyncError: null });
+      return;
+    }
+    // Re-read the queue: posts found while this request was in flight must stay in it.
+    const sent = new Set(batch.map((p) => p.id));
+    const { pendingSync: queued = [] } = await chrome.storage.local.get("pendingSync");
+    const rest = queued.filter((p) => !sent.has(p.id));
     await chrome.storage.local.set({
       pendingSync: rest,
       lastSync: Date.now(),
@@ -82,7 +95,7 @@ async function flushPending() {
 
 chrome.alarms.create("xtracker-ingest", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === "xtracker-ingest") flushPending();
+  if (a.name === "xtracker-ingest") flushPending(true);
 });
 
 chrome.storage.onChanged.addListener((c) => {
@@ -92,6 +105,11 @@ chrome.storage.onChanged.addListener((c) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  // Page timers are slowed in hidden tabs; content.js waits on this one instead.
+  if (msg && msg.type === "sleep") {
+    setTimeout(() => sendResponse({ ok: true }), Math.min(Math.max(Number(msg.ms) || 0, 0), 25000));
+    return true;
+  }
   if (msg && msg.type === "flush") {
     flushPending().then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;

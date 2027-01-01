@@ -21,6 +21,7 @@ python robinhood_mcp.py                    # one-time OAuth login -> robinhood_t
 ```
 
 - `test_research.py` is an offline (no network) check of Robinhood-mode underlying data (Robinhood only, no Yahoo: fundamentals/VWAP/index quotes, parity fallback) and the Conf trend/reach/volume parts; run it the same way.
+- `node test_extension.js` checks the extension (which pages are read, blank-page reload waits, heartbeat) and `test_feed.py` the dashboard's no-posts warning; both are offline.
 - There is no pytest suite, linter, or build step. `test_parser.py` is a plain script that prints `OK`/`BAD` per case and an `N/M passed` total; it does not exit non-zero on failure, so read the output. To "run one test", add or isolate a tuple in `CASES` (live calls), `NEG` (must be dropped entirely), or `FLAGGED` (must become a flagged note with a given reason). The test clock is fixed at `T = 2026-10-30 10:00 ET`, so relative expiries ("Monday", "0DTE") resolve against that date.
 - Do **not** pass `--fresh` for a normal start. It wipes today's `logs/calls_*.csv` and `flagged_*.csv`. By default the app reloads them on restart.
 - Load the extension from `extension/` via `chrome://extensions` → Load unpacked. It pushes to `http://127.0.0.1:8081/api/ingest`.
@@ -32,8 +33,8 @@ The data flow is **extension → `webview.py` `/api/ingest` → `Tracker.ingest_
 - **`xtracker.py`** is the orchestrator: CLI (`main`), the `Tracker` class (state, grouping, CSV persistence, research), and `run_plugin`, the main loop. `run_plugin` runs the HTTP server on background threads. Ingest callbacks set a `threading.Event` (`dirty`) so the main loop wakes early instead of waiting the full `--interval`. Tracker state is guarded by `Tracker._lock`. The terminal shows a `rich` Live table, and the same data goes to the web UI via `web_payload`.
 - **`parser.py`** turns post text into `(list[OptionCall], list[FlaggedNote])`. Posts end up in one of three outcomes:
   - **Live call:** a real ticker, strike, and C/P.
-  - **Flagged note:** not a real strike, a conditional or two-outcome setup, an idea never entered, or options flow. Flagged notes are shown but not scored.
-  - **Dropped silently:** recaps or prior-gain brag posts.
+  - **Flagged note:** not a real strike, a strike with no C/P (never guess the side), a conditional or two-outcome setup, an idea never entered, or options flow. Flagged notes are shown but not scored.
+  - **Dropped:** recaps, exits, prior-gain brag posts, and posts with no contract. Not shown, but logged with `parser.drop_reason` to `logs/dropped_<date>.csv`; check it when a post seems to be missing.
 
   Most parser work is regex tuning against real posts. When fixing a misparse, add the post text to `test_parser.py`.
 - **`research.py`** has `MarketData`, which fetches underlying and option quotes from Robinhood MCP (lazy import of `robinhood_mcp.Client`) or yfinance, with TTL caching. It also has `score_contract`, which computes the 0–100 Conf score. Components with no data are dropped and the remaining weights are rescaled. The README "Confidence score" section documents the weights; keep it in sync when changing them.
@@ -48,7 +49,7 @@ The data flow is **extension → `webview.py` `/api/ingest` → `Tracker.ingest_
 - **Buckets:**
   - A **swing** is a contract with an explicit future expiry. Swings carry across days via `logs/open_swings.csv` and `open_swings_peaks.csv` until their expiry day, then are pruned.
   - Everything else is the **0DTE** bucket.
-- **Daily files:** `logs/` holds `calls_<date>.csv`, `flagged_<date>.csv`, and `scores_<date>.csv`. The scores CSV also restores the session peak option marks after a restart. All of `logs/` is gitignored runtime data.
+- **Daily files:** `logs/` holds `calls_<date>.csv`, `flagged_<date>.csv`, `dropped_<date>.csv`, and `scores_<date>.csv`. The scores CSV also restores the session peak option marks after a restart. All of `logs/` is gitignored runtime data.
 
 ## Secrets
 

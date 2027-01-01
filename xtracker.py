@@ -29,7 +29,7 @@ from rich.table import Table
 from rich.text import Text
 
 from agent import TradeAgent, facts_from_row
-from parser import FlaggedNote, OptionCall, analyze_post, _is_prior_gain
+from parser import FlaggedNote, OptionCall, analyze_post, drop_reason, _is_prior_gain
 from research import MarketData, poster_cred, prior_session, score_contract
 
 ET = ZoneInfo("America/New_York")
@@ -338,6 +338,8 @@ class Tracker:
         self.calls_csv = LOG_DIR / f"calls_{day}.csv"
         self.scores_csv = LOG_DIR / f"scores_{day}.csv"
         self.flagged_csv = LOG_DIR / f"flagged_{day}.csv"
+        self.dropped_csv = LOG_DIR / f"dropped_{day}.csv"   # posts the parser kept out, with the reason
+        self._dropped_ids: set[str] = self._logged_drops()
         # Durable multi-day contracts — survive overnight until expiry (not cleared by --fresh).
         self.open_swings_csv = LOG_DIR / "open_swings.csv"
         self.open_swings_peaks_csv = LOG_DIR / "open_swings_peaks.csv"
@@ -374,9 +376,10 @@ class Tracker:
             self._seen_post_ids.clear()
             self.stats = {"posts": 0, "calls": 0, "ingested": 0, "duplicates": 0, "stale_skipped": 0, "backdated_swings": 0}
         if clear_logs:
-            for f in (self.calls_csv, self.scores_csv, self.flagged_csv):
+            for f in (self.calls_csv, self.scores_csv, self.flagged_csv, self.dropped_csv):
                 if f.exists():
                     f.unlink()
+            self._dropped_ids.clear()
             self.load_note = ""
 
     def _load_logs(self):
@@ -606,10 +609,13 @@ class Tracker:
                     calls = [c for c in calls if _swing_still_open(c, self.log_day)]
                     if not calls:
                         self.stats["stale_skipped"] += 1
+                        self._log_drop(p, dt, handle, "posted before today's session")
                         continue
                     self.stats["backdated_swings"] += len(calls)
                     notes = []
                 self.stats["posts"] += 1
+                if not calls and not notes:
+                    self._log_drop(p, dt, handle, drop_reason(_post_text(p)))
                 for note in notes:
                     self._add_flag(note)
                 for c in calls:
@@ -669,6 +675,27 @@ class Tracker:
                          ["posted_et", "handle", "reason", "detail", "url", "text"],
                          [posted, note.handle, note.reason, (note.detail or "").replace("\n", " "),
                           note.url, (note.text or "").replace("\n", " ")])
+
+    def _logged_drops(self) -> set:
+        """Ids already in today's dropped log, so a restart does not list them twice."""
+        try:
+            with self.dropped_csv.open(newline="", encoding="utf-8") as f:
+                return {(r.get("url") or "").rsplit("/", 1)[-1] for r in csv.DictReader(f)}
+        except (OSError, csv.Error):
+            return set()
+
+    def _log_drop(self, p: dict, dt: datetime, handle: str, reason: str):
+        """Diagnostic only: a locked file (open in Excel) must never stop real calls coming in."""
+        pid = str(p.get("id") or "")
+        if pid in self._dropped_ids:
+            return
+        self._dropped_ids.add(pid)
+        try:
+            self._append_csv(self.dropped_csv, ["received_et", "posted_et", "handle", "reason", "url", "text"],
+                             [datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S"), dt.strftime("%Y-%m-%d %H:%M:%S"), handle,
+                              reason, f"https://x.com/{handle or 'i'}/status/{pid}", _post_text(p).replace("\n", " ")])
+        except OSError:
+            pass
 
     def _contract_inputs(self, calls, asof: datetime):
         # Earliest post owns Entry / score baseline; later posts still show in Poster(s).
@@ -907,7 +934,7 @@ def fmt(x, nd=2):
 
 
 GREY_TAGS = {"expired", "flow", "no-entry", "exp-assumed", "side-assumed", "cents?", "short?", "strike-far"}
-FLAG_LABEL = {"prior-gain": "previous gain", "no-strike": "no real strike",
+FLAG_LABEL = {"prior-gain": "previous gain", "no-strike": "no real strike", "no-side": "no call/put",
               "conditional": "depends on price", "potential": "potential setup",
               "flow": "options flow"}
 
@@ -1190,7 +1217,7 @@ def run_plugin(interval=30, start="09:00", end="16:00", ignore_hours=False, web=
 
     pub = lambda *a: None
     if web:
-        webview.set_ingest_handler(on_ingest, secret=secret, clear_cb=on_clear)
+        webview.set_ingest_handler(on_ingest, secret=secret, clear_cb=on_clear, watch_feed=True)
         webview.serve(port, interval)
         pub = webview.publish
 
